@@ -91,6 +91,12 @@ a side table, `add`/`put` insert at the comparator position, and membership uses
 constructors `HashMap(Map)`, `LinkedHashMap(Map)` and `Hashtable(Map)` copy with Java
 `equals` and keep the first key object and last value.
 
+`Map.copyOf` returns an unmodifiable, independent copy: a null key or value is a
+`NullPointerException`, a duplicate key under Java `equals` is an
+`IllegalArgumentException`, and `put`/`remove`/`clear`/`putAll` on the copy throw
+`UnsupportedOperationException`. `Set.copyOf`/`List.copyOf` still return the VM's mutable
+copies; they are not part of this contract.
+
 The `rava-vm` natives underneath still use the older rule — strings by content, boxed
 primitives by per-kind value, everything else by identity — and the runner installs the
 overrides after them, so a VM-only test sees the VM layer. The tree range/navigation views

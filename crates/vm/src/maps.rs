@@ -453,6 +453,7 @@ fn hash_map_put(
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    shared.ensure_mutable_map(receiver, "Map.put")?;
     let key = reference_argument(args, 0, "HashMap.put")?;
     let value = reference_argument(args, 1, "HashMap.put")?;
     let mut heap = shared.heap();
@@ -543,6 +544,7 @@ fn hash_map_remove(
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    shared.ensure_mutable_map(receiver, "Map.remove")?;
     let key = reference_argument(args, 0, "HashMap.remove")?;
     let mut heap = shared.heap();
     let position = {
@@ -564,6 +566,7 @@ fn hash_map_clear(
     receiver: ObjRef,
     _args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    shared.ensure_mutable_map(receiver, "Map.clear")?;
     {
         let heap = shared.heap();
         entries(&heap, receiver, "HashMap.clear")?;
@@ -762,6 +765,7 @@ fn hash_map_remove_pair(
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    shared.ensure_mutable_map(receiver, "Map.remove")?;
     let key = reference_argument(args, 0, "Map.remove")?;
     let value = reference_argument(args, 1, "Map.remove")?;
     let position = {
@@ -802,6 +806,7 @@ fn hash_map_put_all(
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    shared.ensure_mutable_map(receiver, "Map.putAll")?;
     put_all_entries(shared, receiver, args, "Map.putAll")
 }
 
@@ -844,6 +849,7 @@ fn hash_map_put_if_absent(
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    shared.ensure_mutable_map(receiver, "Map.putIfAbsent")?;
     let key = reference_argument(args, 0, "Map.putIfAbsent")?;
     let value = reference_argument(args, 1, "Map.putIfAbsent")?;
     let mut heap = shared.heap();

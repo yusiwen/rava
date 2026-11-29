@@ -256,6 +256,8 @@ pub struct Shared {
     manifest_attributes: Mutex<HashMap<ObjRef, std::collections::BTreeMap<String, String>>>,
     /// The comparator of a `TreeSet`/`TreeMap` object, when it is not natural ordering.
     sorted_comparators: Mutex<HashMap<ObjRef, ObjRef>>,
+    /// Maps returned by `Map.copyOf`: mutation throws `UnsupportedOperationException`.
+    unmodifiable_maps: Mutex<HashSet<ObjRef>>,
     /// `Throwable.addSuppressed` targets, in declaration order.
     throwable_suppressed: Mutex<HashMap<ObjRef, Vec<ObjRef>>>,
     /// The cause of each throwable a constructor or `initCause` recorded.
@@ -358,6 +360,7 @@ impl Shared {
             package_names: Mutex::new(HashMap::new()),
             manifest_attributes: Mutex::new(HashMap::new()),
             sorted_comparators: Mutex::new(HashMap::new()),
+            unmodifiable_maps: Mutex::new(HashSet::new()),
             throwable_causes: Mutex::new(HashMap::new()),
             throwable_suppressed: Mutex::new(HashMap::new()),
             resources: Mutex::new(crate::resources::ResourceState::default()),
@@ -1882,6 +1885,19 @@ impl Shared {
         }
 
         {
+            // A `Map.copyOf` result stays a strong root while its flag is recorded.
+            let maps = self
+                .unmodifiable_maps
+                .lock()
+                .expect("unmodifiable map lock poisoned");
+            for reference in maps.iter() {
+                if seen.insert(*reference) {
+                    roots.push(*reference);
+                }
+            }
+        }
+
+        {
             // A URL, connection or input stream owns Rust text/bytes in the side table;
             // reporting the keys here keeps that attachment a strong owner until M5.
             let resources = self
@@ -2529,6 +2545,34 @@ impl Shared {
             .lock()
             .expect("sorted comparator lock poisoned")
             .remove(&object);
+    }
+
+    /// Mark a map as an unmodifiable `Map.copyOf` result.
+    pub fn mark_unmodifiable_map(&self, map: ObjRef) {
+        self.unmodifiable_maps
+            .lock()
+            .expect("unmodifiable map lock poisoned")
+            .insert(map);
+    }
+
+    /// Whether a map was returned by `Map.copyOf`.
+    pub fn is_unmodifiable_map(&self, map: ObjRef) -> bool {
+        self.unmodifiable_maps
+            .lock()
+            .expect("unmodifiable map lock poisoned")
+            .contains(&map)
+    }
+
+    /// Reject a mutation on a `Map.copyOf` result with the JDK's exception.
+    pub fn ensure_mutable_map(&self, map: ObjRef, method: &str) -> Result<(), VmError> {
+        if self.is_unmodifiable_map(map) {
+            return Err(VmError::Thrown(crate::exceptions::new_throwable(
+                self,
+                "java/lang/UnsupportedOperationException",
+                format!("{method}: unmodifiable map"),
+            )?));
+        }
+        Ok(())
     }
 
     /// Record a `Manifest` or `Attributes` object's main attributes.
