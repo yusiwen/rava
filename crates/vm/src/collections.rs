@@ -1914,6 +1914,7 @@ fn set_clear(
     receiver: ObjRef,
     _args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    shared.ensure_mutable_set_view(receiver, "Set.clear")?;
     let mut heap = shared.heap();
     heap.set_mut(receiver).map_err(heap_error)?.clear();
     Ok(None)

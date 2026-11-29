@@ -11,6 +11,8 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
+import java.util.NavigableSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.Spliterator;
@@ -396,6 +398,97 @@ public final class SurfaceProbe {
         map.put(2, "b");
         map.put(1, "a");
         return map.toString();
+    }
+
+    /** A backed `subSet` observes parent mutation (#108 S1). */
+    public static String treeSetViewReads() {
+        TreeSet<Integer> set = new TreeSet<>();
+        for (int i = 1; i <= 5; i++) {
+            set.add(i);
+        }
+        NavigableSet<Integer> sub = set.subSet(2, true, 5, false);
+        String before = join(sub) + ":" + sub.size() + ":" + sub.contains(3);
+        set.add(4);
+        set.remove(3);
+        return before + "|" + join(sub) + ":" + sub.size() + ":" + sub.contains(3)
+                + "|" + sub.first() + ":" + sub.last() + ":" + sub.floor(3) + ":"
+                + sub.ceiling(3) + ":" + sub.higher(3) + ":" + sub.lower(3);
+    }
+
+    /** Nested views and the out-of-parent-range check (#108 S1). */
+    public static String treeSetViewNestedAndInvalid() {
+        TreeSet<Integer> set = new TreeSet<>();
+        for (int i = 1; i <= 6; i++) {
+            set.add(i);
+        }
+        NavigableSet<Integer> sub = set.subSet(2, true, 5, false);
+        NavigableSet<Integer> nested = sub.subSet(3, true, 4, true);
+        return join(nested) + ":" + caught(() -> sub.subSet(3, true, 5, true));
+    }
+
+    /** Descending views keep the view order for bounds and navigation (#108 S1). */
+    public static String treeSetViewDescending() {
+        TreeSet<Integer> set = new TreeSet<>();
+        for (int i = 1; i <= 6; i++) {
+            set.add(i);
+        }
+        NavigableSet<Integer> desc = set.descendingSet();
+        return join(desc) + "|" + join(desc.subSet(5, true, 2, false))
+                + "|" + join(desc.headSet(4, true)) + "|" + join(desc.tailSet(4, false))
+                + "|" + desc.floor(4) + ":" + desc.ceiling(4) + ":" + desc.higher(4)
+                + ":" + desc.lower(4);
+    }
+
+    /** A view is read-only in this slice (#108 S1 boundary). */
+    public static String treeSetViewMutation() {
+        TreeSet<Integer> set = new TreeSet<>();
+        for (int i = 1; i <= 5; i++) {
+            set.add(i);
+        }
+        NavigableSet<Integer> sub = set.subSet(2, true, 4, true);
+        return caught(() -> sub.add(9)) + ":" + caught(() -> sub.remove(2))
+                + ":" + caught(() -> sub.clear());
+    }
+
+    /** A backed `subMap` observes parent mutation (#108 S1). */
+    public static String treeMapViewReads() {
+        TreeMap<Integer, String> map = new TreeMap<>();
+        for (int i = 1; i <= 5; i++) {
+            map.put(i, "v" + i);
+        }
+        NavigableMap<Integer, String> sub = map.subMap(2, true, 5, false);
+        String before = join(sub.keySet()) + ":" + sub.size() + ":" + sub.get(3)
+                + ":" + sub.containsKey(3);
+        map.put(4, "x");
+        map.remove(3);
+        return before + "|" + join(sub.keySet()) + ":" + sub.size() + ":" + sub.get(3)
+                + "|" + join(sub.values()) + "|"
+                + sub.entrySet().iterator().next();
+    }
+
+    /** Descending map views keep the view order for bounds and navigation (#108 S1). */
+    public static String treeMapViewDescending() {
+        TreeMap<Integer, String> map = new TreeMap<>();
+        for (int i = 1; i <= 6; i++) {
+            map.put(i, "v" + i);
+        }
+        NavigableMap<Integer, String> desc = map.descendingMap();
+        return join(desc.keySet()) + "|" + join(desc.subMap(5, true, 2, false).keySet())
+                + "|" + join(desc.headMap(4, true).keySet()) + "|"
+                + join(desc.tailMap(4, false).keySet()) + "|"
+                + desc.floorKey(4) + ":" + desc.ceilingKey(4) + ":" + desc.higherKey(4)
+                + ":" + desc.lowerKey(4) + "|" + join(map.descendingKeySet());
+    }
+
+    /** A map view is read-only in this slice (#108 S1 boundary). */
+    public static String treeMapViewMutation() {
+        TreeMap<Integer, String> map = new TreeMap<>();
+        for (int i = 1; i <= 5; i++) {
+            map.put(i, "v" + i);
+        }
+        NavigableMap<Integer, String> sub = map.subMap(2, true, 4, true);
+        return caught(() -> sub.put(9, "x")) + ":" + caught(() -> sub.remove(2))
+                + ":" + caught(() -> sub.clear()) + ":" + caught(() -> sub.putAll(map));
     }
 
     private static String caught(Runnable action) {

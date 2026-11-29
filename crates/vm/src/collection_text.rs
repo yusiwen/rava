@@ -41,7 +41,7 @@ fn new_string(shared: &Shared, text: String) -> Value {
     Value::Ref(shared.heap().allocate_string(text))
 }
 
-pub(crate) fn collection_text(
+pub fn collection_text(
     shared: &Shared,
     thread: &ThreadState,
     receiver: ObjRef,
@@ -84,7 +84,7 @@ pub(crate) fn collection_text(
     Ok(text)
 }
 
-pub(crate) fn map_text(
+pub fn map_text(
     shared: &Shared,
     thread: &ThreadState,
     receiver: ObjRef,
@@ -132,7 +132,7 @@ fn map_part(
     }
 }
 
-pub(crate) fn entry_text(
+pub fn entry_text(
     shared: &Shared,
     thread: &ThreadState,
     receiver: ObjRef,

@@ -566,6 +566,7 @@ fn hash_map_clear(
     receiver: ObjRef,
     _args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    shared.ensure_mutable_map_view(receiver, "Map.clear")?;
     shared.ensure_mutable_map(receiver, "Map.clear")?;
     {
         let heap = shared.heap();
@@ -806,6 +807,7 @@ fn hash_map_put_all(
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    shared.ensure_mutable_map_view(receiver, "Map.putAll")?;
     shared.ensure_mutable_map(receiver, "Map.putAll")?;
     put_all_entries(shared, receiver, args, "Map.putAll")
 }

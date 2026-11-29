@@ -434,6 +434,7 @@ fn map_put(
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
     shared.ensure_mutable_map(receiver, "Map.put")?;
+    crate::tree_views::reject_map_mutation(shared, receiver, "Map.put")?;
     let key = map_reference_argument(args, 0, "Map.put")?;
     let value = map_reference_argument(args, 1, "Map.put")?;
     let entries = map_entries(shared, receiver, "Map.put")?;
@@ -488,6 +489,7 @@ fn map_put_if_absent(
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
     shared.ensure_mutable_map(receiver, "Map.putIfAbsent")?;
+    crate::tree_views::reject_map_mutation(shared, receiver, "Map.putIfAbsent")?;
     let key = map_reference_argument(args, 0, "Map.putIfAbsent")?;
     let value = map_reference_argument(args, 1, "Map.putIfAbsent")?;
     let entries = map_entries(shared, receiver, "Map.putIfAbsent")?;
@@ -579,6 +581,7 @@ fn map_compute_if_absent(
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
     shared.ensure_mutable_map(receiver, "Map.computeIfAbsent")?;
+    crate::tree_views::reject_map_mutation(shared, receiver, "Map.computeIfAbsent")?;
     let key = map_reference_argument(args, 0, "Map.computeIfAbsent")?;
     let function = map_reference_argument(args, 1, "Map.computeIfAbsent")?;
     let entries = map_entries(shared, receiver, "Map.computeIfAbsent")?;
@@ -685,6 +688,7 @@ fn map_remove(
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
     shared.ensure_mutable_map(receiver, "Map.remove")?;
+    crate::tree_views::reject_map_mutation(shared, receiver, "Map.remove")?;
     let key = map_reference_argument(args, 0, "Map.remove")?;
     let entries = map_entries(shared, receiver, "Map.remove")?;
     let identity = map_uses_identity(shared, receiver)?;
@@ -715,6 +719,7 @@ fn map_remove_pair(
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
     shared.ensure_mutable_map(receiver, "Map.remove")?;
+    crate::tree_views::reject_map_mutation(shared, receiver, "Map.remove")?;
     let key = map_reference_argument(args, 0, "Map.remove")?;
     let value = map_reference_argument(args, 1, "Map.remove")?;
     let entries = map_entries(shared, receiver, "Map.remove")?;
@@ -846,6 +851,7 @@ fn collection_remove(
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    crate::tree_views::reject_set_mutation(shared, receiver, "Collection.remove")?;
     let probe = args.first().copied().unwrap_or(Value::Ref(ObjRef::NULL));
     let (elements, is_list) = match shared.heap().get(receiver) {
         Ok(HeapObject::List(list)) => (list.elements.clone(), true),
@@ -1063,6 +1069,7 @@ fn collection_add_all(
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    crate::tree_views::reject_set_mutation(shared, receiver, "Collection.addAll")?;
     let (source, is_set) = collection_argument(shared, receiver, args, "Collection.addAll")?;
     let incoming = collection_values(shared, source, "Collection.addAll")?;
     let existing = collection_values(shared, receiver, "Collection.addAll")?;
@@ -1126,6 +1133,7 @@ fn collection_remove_all(
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    crate::tree_views::reject_set_mutation(shared, receiver, "Collection.removeAll")?;
     let (source, _) = collection_argument(shared, receiver, args, "Collection.removeAll")?;
     let source = collection_values(shared, source, "Collection.removeAll")?;
     let elements = collection_values(shared, receiver, "Collection.removeAll")?;
@@ -1152,6 +1160,7 @@ fn collection_retain_all(
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    crate::tree_views::reject_set_mutation(shared, receiver, "Collection.retainAll")?;
     let (source, _) = collection_argument(shared, receiver, args, "Collection.retainAll")?;
     let source = collection_values(shared, source, "Collection.retainAll")?;
     let elements = collection_values(shared, receiver, "Collection.retainAll")?;

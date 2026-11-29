@@ -468,6 +468,7 @@ fn tree_set_add(
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    crate::tree_views::reject_set_mutation(shared, receiver, "TreeSet.add")?;
     let value = reference_argument(args, 0, "TreeSet.add")?;
     let mut elements = set_values(shared, receiver, "TreeSet.add")?;
     let changed = set_insert(shared, thread, receiver, &mut elements, value)?;
@@ -596,6 +597,7 @@ fn tree_map_put_all(
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    crate::tree_views::reject_map_mutation(shared, receiver, "TreeMap.putAll")?;
     let source = reference_argument(args, 0, "TreeMap.putAll")?;
     let source_entries = map_entries(shared, source_of(source), "TreeMap.putAll")?;
     let mut entries = map_entries(shared, receiver, "TreeMap.putAll")?;
