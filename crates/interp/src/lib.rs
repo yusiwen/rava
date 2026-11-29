@@ -39,6 +39,7 @@ pub mod executors;
 mod frame;
 pub mod functional;
 pub mod futures;
+pub mod immutable;
 mod instr;
 pub mod interface_defaults;
 pub mod iterables;
@@ -95,6 +96,7 @@ pub fn register_all(shared: &Shared) -> Result<(), VmError> {
     service_loader::register_natives(shared);
     collection_equality::register_natives(shared);
     sorted_collections::register_natives(shared);
+    immutable::register_natives(shared);
     functional::register_natives(shared);
     interface_defaults::register_natives(shared);
     iterables::register_natives(shared);

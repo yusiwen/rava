@@ -433,6 +433,7 @@ fn map_put(
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    shared.ensure_mutable_map(receiver, "Map.put")?;
     let key = map_reference_argument(args, 0, "Map.put")?;
     let value = map_reference_argument(args, 1, "Map.put")?;
     let entries = map_entries(shared, receiver, "Map.put")?;
@@ -486,6 +487,7 @@ fn map_put_if_absent(
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    shared.ensure_mutable_map(receiver, "Map.putIfAbsent")?;
     let key = map_reference_argument(args, 0, "Map.putIfAbsent")?;
     let value = map_reference_argument(args, 1, "Map.putIfAbsent")?;
     let entries = map_entries(shared, receiver, "Map.putIfAbsent")?;
@@ -576,6 +578,7 @@ fn map_compute_if_absent(
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    shared.ensure_mutable_map(receiver, "Map.computeIfAbsent")?;
     let key = map_reference_argument(args, 0, "Map.computeIfAbsent")?;
     let function = map_reference_argument(args, 1, "Map.computeIfAbsent")?;
     let entries = map_entries(shared, receiver, "Map.computeIfAbsent")?;
@@ -681,6 +684,7 @@ fn map_remove(
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    shared.ensure_mutable_map(receiver, "Map.remove")?;
     let key = map_reference_argument(args, 0, "Map.remove")?;
     let entries = map_entries(shared, receiver, "Map.remove")?;
     let identity = map_uses_identity(shared, receiver)?;
@@ -710,6 +714,7 @@ fn map_remove_pair(
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    shared.ensure_mutable_map(receiver, "Map.remove")?;
     let key = map_reference_argument(args, 0, "Map.remove")?;
     let value = map_reference_argument(args, 1, "Map.remove")?;
     let entries = map_entries(shared, receiver, "Map.remove")?;

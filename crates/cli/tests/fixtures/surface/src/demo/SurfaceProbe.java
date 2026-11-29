@@ -398,6 +398,57 @@ public final class SurfaceProbe {
         return map.toString();
     }
 
+    private static String caught(Runnable action) {
+        try {
+            action.run();
+            return "no";
+        } catch (Throwable throwable) {
+            return throwable.getClass().getSimpleName();
+        }
+    }
+
+    /** `Map.copyOf` rejects duplicate equal keys with the JDK's exception (#108). */
+    public static String mapCopyOfDuplicate() {
+        IdentityHashMap<Key, String> source = new IdentityHashMap<>();
+        source.put(new Key(1), "a");
+        source.put(new Key(1), "b");
+        return caught(() -> Map.copyOf(source));
+    }
+
+    /** `Map.copyOf` rejects a null key (#108). */
+    public static String mapCopyOfNullKey() {
+        Map<String, String> source = new HashMap<>();
+        source.put(null, "x");
+        return caught(() -> Map.copyOf(source));
+    }
+
+    /** `Map.copyOf` rejects a null value (#108). */
+    public static String mapCopyOfNullValue() {
+        Map<String, String> source = new HashMap<>();
+        source.put("x", null);
+        return caught(() -> Map.copyOf(source));
+    }
+
+    /** A `Map.copyOf` result rejects every mutation (#108). */
+    public static String mapCopyOfUnmodifiable() {
+        Map<String, String> source = new HashMap<>();
+        source.put("a", "b");
+        Map<String, String> copy = Map.copyOf(source);
+        return caught(() -> copy.put("x", "y"))
+                + ":" + caught(() -> copy.remove("a"))
+                + ":" + caught(() -> copy.clear())
+                + ":" + caught(() -> copy.putAll(source));
+    }
+
+    /** A `Map.copyOf` result is independent of later source changes (#108). */
+    public static int mapCopyOfIndependent() {
+        Map<String, String> source = new HashMap<>();
+        source.put("a", "b");
+        Map<String, String> copy = Map.copyOf(source);
+        source.put("c", "d");
+        return copy.size();
+    }
+
     /** `List.contains` calls the element's Java `equals` (collection_equality). */
     public static boolean listContainsUsesEquals() {
         List<Object> list = new ArrayList<>();

@@ -223,6 +223,28 @@ fn collection_text_matches_the_jdk() {
 }
 
 #[test]
+fn map_copy_of_matches_the_jdk_contract() {
+    let fixture = fixture();
+    assert_eq!(
+        string_value(&fixture, "mapCopyOfDuplicate"),
+        "IllegalArgumentException"
+    );
+    assert_eq!(
+        string_value(&fixture, "mapCopyOfNullKey"),
+        "NullPointerException"
+    );
+    assert_eq!(
+        string_value(&fixture, "mapCopyOfNullValue"),
+        "NullPointerException"
+    );
+    assert_eq!(
+        string_value(&fixture, "mapCopyOfUnmodifiable"),
+        "UnsupportedOperationException:UnsupportedOperationException:UnsupportedOperationException:UnsupportedOperationException"
+    );
+    assert_eq!(int_value(&fixture, "mapCopyOfIndependent"), 1);
+}
+
+#[test]
 fn identity_map_stays_reference_based() {
     let fixture = fixture();
     assert_eq!(
