@@ -326,6 +326,78 @@ public final class SurfaceProbe {
         return new Hashtable<>(source).size();
     }
 
+    /** `AbstractCollection.toString`: comma-separated, null as `"null"` (#108). */
+    public static String listToString() {
+        List<Object> list = new ArrayList<>();
+        list.add(1);
+        list.add(null);
+        list.add("x");
+        return list.toString();
+    }
+
+    /** A collection that contains itself prints `(this Collection)` (#108). */
+    public static String selfReferentialListToString() {
+        List<Object> list = new ArrayList<>();
+        list.add(1);
+        list.add(list);
+        return list.toString();
+    }
+
+    /** `String.valueOf(Collection)` uses the same text (#108). */
+    public static String listToStringViaValueOf() {
+        List<Object> list = new ArrayList<>();
+        list.add(1);
+        list.add(2);
+        return String.valueOf(list);
+    }
+
+    /** `AbstractMap.toString`: `{key=value}` with null key/value as `"null"` (#108). */
+    public static String mapToString() {
+        Map<Object, Object> map = new java.util.LinkedHashMap<>();
+        map.put(1, "a");
+        map.put(null, "n");
+        map.put("k", null);
+        return map.toString();
+    }
+
+    /** A map that contains itself prints `(this Map)` (#108). */
+    public static String selfReferentialMapToString() {
+        Map<Object, Object> map = new java.util.LinkedHashMap<>();
+        map.put("self", map);
+        return map.toString();
+    }
+
+    /** Concatenation of a map uses the same text (#108). */
+    public static String mapToStringViaConcat() {
+        Map<Integer, String> map = new java.util.LinkedHashMap<>();
+        map.put(1, "a");
+        return "map=" + map;
+    }
+
+    /** `Map.Entry.toString` is `key=value` (#108). */
+    public static String mapEntryToString() {
+        Map<String, String> map = new java.util.LinkedHashMap<>();
+        map.put("k", "v");
+        Map.Entry<String, String> entry = map.entrySet().iterator().next();
+        return entry.toString() + ":" + String.valueOf(entry);
+    }
+
+    /** `TreeSet.toString` uses the sorted collection text (#108). */
+    public static String treeSetToString() {
+        TreeSet<Integer> set = new TreeSet<>();
+        set.add(2);
+        set.add(1);
+        return set.toString();
+    }
+
+    /** `TreeMap.toString` uses the sorted map text (#108). */
+    public static String treeMapToString() {
+        TreeMap<Integer, String> map = new TreeMap<>();
+        map.put(2, "b");
+        map.put(1, "a");
+        return map.toString();
+    }
+
     /** `List.contains` calls the element's Java `equals` (collection_equality). */
     public static boolean listContainsUsesEquals() {
         List<Object> list = new ArrayList<>();

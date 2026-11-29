@@ -26,9 +26,9 @@ use crate::thread::ThreadState;
 use crate::value::Value;
 use crate::{
     annotation, arrays, atomic, beans, big_numbers, bitset, boxed, charset, class_loader,
-    collections, direct_buffer, exceptions, format, generic, instance, io_file, java_time, jul,
-    locks, manifest, maps, math, method_handles, modules, object, proxy, random, references,
-    reflection, regex, resources, string, system, thread_natives, uri,
+    collection_text, collections, direct_buffer, exceptions, format, generic, instance, io_file,
+    java_time, jul, locks, manifest, maps, math, method_handles, modules, object, proxy, random,
+    references, reflection, regex, resources, string, system, thread_natives, uri,
 };
 
 /// `java.lang.System`'s binary-stable internal name.
@@ -50,6 +50,7 @@ pub fn register_all(shared: &Shared) -> Result<(), VmError> {
     object::register_natives(shared);
     instance::register_natives(shared);
     string::register_natives(shared);
+    collection_text::register_natives(shared);
     collections::register_natives(shared);
     collections::install_empty_constants(shared)?;
     maps::register_natives(shared);

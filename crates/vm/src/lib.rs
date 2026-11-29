@@ -15,6 +15,7 @@ pub mod boot;
 pub mod boxed;
 pub mod charset;
 pub mod class_loader;
+pub mod collection_text;
 pub mod collections;
 pub mod direct_buffer;
 pub mod error;

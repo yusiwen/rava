@@ -200,6 +200,29 @@ fn tree_collections_sort_and_map_copies_call_java_equals() {
 }
 
 #[test]
+fn collection_text_matches_the_jdk() {
+    let fixture = fixture();
+    assert_eq!(string_value(&fixture, "listToString"), "[1, null, x]");
+    assert_eq!(
+        string_value(&fixture, "selfReferentialListToString"),
+        "[1, (this Collection)]"
+    );
+    assert_eq!(string_value(&fixture, "listToStringViaValueOf"), "[1, 2]");
+    assert_eq!(
+        string_value(&fixture, "mapToString"),
+        "{1=a, null=n, k=null}"
+    );
+    assert_eq!(
+        string_value(&fixture, "selfReferentialMapToString"),
+        "{self=(this Map)}"
+    );
+    assert_eq!(string_value(&fixture, "mapToStringViaConcat"), "map={1=a}");
+    assert_eq!(string_value(&fixture, "mapEntryToString"), "k=v:k=v");
+    assert_eq!(string_value(&fixture, "treeSetToString"), "[1, 2]");
+    assert_eq!(string_value(&fixture, "treeMapToString"), "{1=a, 2=b}");
+}
+
+#[test]
 fn identity_map_stays_reference_based() {
     let fixture = fixture();
     assert_eq!(

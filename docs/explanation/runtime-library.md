@@ -76,6 +76,13 @@ probe's Java `equals`, via the interpreter-side overrides in
 replaces the value. `IdentityHashMap` keeps reference identity, including a `Map`-typed
 call: the override checks the receiver's runtime class.
 
+Collection text is the JDK's `AbstractCollection.toString`/`AbstractMap.toString`:
+lists and sets print `[e1, e2]`, maps print `{k=v}`, null values print `null`, and an
+element/key/value that is the collection or map itself prints `(this Collection)` or
+`(this Map)`; `Map.Entry.toString` prints `key=value`. These natives live in
+`crates/vm/src/collection_text.rs`, and the interpreter's object-text resolver makes
+`String.valueOf(collection)`/concatenation use the same text.
+
 `TreeSet`/`TreeMap` are sorted containers in the interpreter's `sorted_collections`
 overrides: each object's comparator (or natural `Comparable` ordering when absent) stores in
 a side table, `add`/`put` insert at the comparator position, and membership uses
