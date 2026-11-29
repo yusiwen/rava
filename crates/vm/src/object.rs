@@ -294,11 +294,45 @@ fn object_hash_code(
 /// what `Integer.toHexString(hashCode())` prints for a negative hash.
 fn object_to_string(
     shared: &Shared,
-    _thread: &ThreadState,
+    thread: &ThreadState,
     _loader: LoaderId,
     receiver: ObjRef,
     _args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    // The JDK's collection classes inherit `AbstractCollection.toString`/
+    // `AbstractMap.toString`; a `Map.Entry` call site resolves to `Object.toString`
+    // because the interface does not redeclare it, so the shape is rendered here.
+    enum Shape {
+        Collection,
+        Map,
+        Entry,
+        Other,
+    }
+    // Drop the heap guard before rendering: the text helper calls `object_text` on the
+    // elements, which takes the heap lock again.
+    let shape = {
+        let heap = shared.heap();
+        match heap.get(receiver) {
+            Ok(HeapObject::List(_)) | Ok(HeapObject::Set(_)) => Shape::Collection,
+            Ok(HeapObject::Map(_)) => Shape::Map,
+            Ok(HeapObject::MapEntry(_)) => Shape::Entry,
+            _ => Shape::Other,
+        }
+    };
+    let collection_text = match shape {
+        Shape::Collection => Some(crate::collection_text::collection_text(
+            shared, thread, receiver,
+        )?),
+        Shape::Map => Some(crate::collection_text::map_text(shared, thread, receiver)?),
+        Shape::Entry => Some(crate::collection_text::entry_text(
+            shared, thread, receiver,
+        )?),
+        Shape::Other => None,
+    };
+    if let Some(text) = collection_text {
+        let reference = shared.heap().allocate_string(text);
+        return Ok(Some(Value::Ref(reference)));
+    }
     // A `java.lang.reflect.Type` object prints its type name, as the JDK's
     // `ParameterizedTypeImpl`/`TypeVariableImpl` overrides do; a class object keeps the
     // `ClassName@hash` shape.
