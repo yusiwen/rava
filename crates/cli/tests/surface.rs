@@ -245,6 +245,44 @@ fn map_copy_of_matches_the_jdk_contract() {
 }
 
 #[test]
+fn tree_views_are_backed_and_match_the_jdk_reads() {
+    let fixture = fixture();
+    assert_eq!(
+        string_value(&fixture, "treeSetViewReads"),
+        "2 3 4:3:true|2 4:2:false|2:4:2:4:4:2"
+    );
+    assert_eq!(
+        string_value(&fixture, "treeSetViewNestedAndInvalid"),
+        "3 4:IllegalArgumentException"
+    );
+    assert_eq!(
+        string_value(&fixture, "treeSetViewDescending"),
+        "6 5 4 3 2 1|5 4 3|6 5 4|3 2 1|4:4:3:5"
+    );
+    assert_eq!(
+        string_value(&fixture, "treeMapViewReads"),
+        "2 3 4:3:v3:true|2 4:2:null|v2 x|2=v2"
+    );
+    assert_eq!(
+        string_value(&fixture, "treeMapViewDescending"),
+        "6 5 4 3 2 1|5 4 3|6 5 4|3 2 1|4:4:3:5|6 5 4 3 2 1"
+    );
+}
+
+#[test]
+fn tree_views_are_read_only_in_this_slice() {
+    let fixture = fixture();
+    assert_eq!(
+        string_value(&fixture, "treeSetViewMutation"),
+        "UnsupportedOperationException:UnsupportedOperationException:UnsupportedOperationException"
+    );
+    assert_eq!(
+        string_value(&fixture, "treeMapViewMutation"),
+        "UnsupportedOperationException:UnsupportedOperationException:UnsupportedOperationException:UnsupportedOperationException"
+    );
+}
+
+#[test]
 fn identity_map_stays_reference_based() {
     let fixture = fixture();
     assert_eq!(

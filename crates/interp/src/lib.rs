@@ -54,6 +54,7 @@ pub mod service_loader;
 pub mod sorted_collections;
 pub mod stack_walker;
 pub mod streams;
+pub mod tree_views;
 pub mod unsafe_natives;
 
 pub use error::InterpError;
@@ -97,6 +98,7 @@ pub fn register_all(shared: &Shared) -> Result<(), VmError> {
     collection_equality::register_natives(shared);
     sorted_collections::register_natives(shared);
     immutable::register_natives(shared);
+    tree_views::register_natives(shared);
     functional::register_natives(shared);
     interface_defaults::register_natives(shared);
     iterables::register_natives(shared);

@@ -76,6 +76,16 @@ probe's Java `equals`, via the interpreter-side overrides in
 replaces the value. `IdentityHashMap` keeps reference identity, including a `Map`-typed
 call: the override checks the receiver's runtime class.
 
+`TreeSet`/`TreeMap` views (`subSet`/`headSet`/`tailSet`, `subMap`/`headMap`/`tailMap`,
+`descendingSet`/`descendingMap`/`descendingIterator`/`descendingKeySet`) are backed by their
+parent for reads: size, iteration, membership, `get`, first/last and navigation recompute
+from the current parent, bounds are inclusive/exclusive as specified, and a child bound
+outside the parent range is `IllegalArgumentException`. In this slice a mutation through a
+view is rejected with `UnsupportedOperationException`; view mutation is a separate
+increment. `TreeSet`/`TreeMap` navigation (`floor`/`ceiling`/`higher`/`lower`,
+`floorKey`/`ceilingKey`/`higherKey`/`lowerKey`) follows the view's effective order, and
+`descendingMap`/`descendingKeySet` reverse it.
+
 Collection text is the JDK's `AbstractCollection.toString`/`AbstractMap.toString`:
 lists and sets print `[e1, e2]`, maps print `{k=v}`, null values print `null`, and an
 element/key/value that is the collection or map itself prints `(this Collection)` or

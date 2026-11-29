@@ -131,6 +131,35 @@ fn census_log(line: &str) {
     }
 }
 
+/// The source of a `TreeSet` view: another set, or a `TreeMap`'s keys.
+#[derive(Debug, Clone)]
+pub enum SortedSetSource {
+    Set(ObjRef),
+    MapKeys(ObjRef),
+}
+
+/// A read-only backed `TreeSet` view (`subSet`/`headSet`/`tailSet`/`descendingSet`).
+#[derive(Debug, Clone)]
+pub struct SortedSetView {
+    pub source: SortedSetSource,
+    pub lower: Option<(Value, bool)>,
+    pub upper: Option<(Value, bool)>,
+    /// Whether view order is reversed relative to natural order.
+    pub descending: bool,
+    /// Whether the parent's element order must be reversed when building this view.
+    pub reverse_parent: bool,
+}
+
+/// A read-only backed `TreeMap` view (`subMap`/`headMap`/`tailMap`/`descendingMap`).
+#[derive(Debug, Clone)]
+pub struct SortedMapView {
+    pub parent: ObjRef,
+    pub lower: Option<(Value, bool)>,
+    pub upper: Option<(Value, bool)>,
+    pub descending: bool,
+    pub reverse_parent: bool,
+}
+
 pub struct Shared {
     classes: RwLock<ClassTable>,
     heap: Mutex<Heap>,
@@ -258,6 +287,10 @@ pub struct Shared {
     sorted_comparators: Mutex<HashMap<ObjRef, ObjRef>>,
     /// Maps returned by `Map.copyOf`: mutation throws `UnsupportedOperationException`.
     unmodifiable_maps: Mutex<HashSet<ObjRef>>,
+    /// Read-only `TreeSet` views, keyed by the view object.
+    sorted_set_views: Mutex<HashMap<ObjRef, SortedSetView>>,
+    /// Read-only `TreeMap` views, keyed by the view object.
+    sorted_map_views: Mutex<HashMap<ObjRef, SortedMapView>>,
     /// `Throwable.addSuppressed` targets, in declaration order.
     throwable_suppressed: Mutex<HashMap<ObjRef, Vec<ObjRef>>>,
     /// The cause of each throwable a constructor or `initCause` recorded.
@@ -361,6 +394,8 @@ impl Shared {
             manifest_attributes: Mutex::new(HashMap::new()),
             sorted_comparators: Mutex::new(HashMap::new()),
             unmodifiable_maps: Mutex::new(HashSet::new()),
+            sorted_set_views: Mutex::new(HashMap::new()),
+            sorted_map_views: Mutex::new(HashMap::new()),
             throwable_causes: Mutex::new(HashMap::new()),
             throwable_suppressed: Mutex::new(HashMap::new()),
             resources: Mutex::new(crate::resources::ResourceState::default()),
@@ -1885,6 +1920,54 @@ impl Shared {
         }
 
         {
+            // A tree view keeps its parent, bounds and comparator reachable.
+            let set_views = self
+                .sorted_set_views
+                .lock()
+                .expect("sorted set view lock poisoned");
+            for (view, state) in set_views.iter() {
+                if seen.insert(*view) {
+                    roots.push(*view);
+                }
+                let mut references = vec![*view];
+                match &state.source {
+                    SortedSetSource::Set(parent) => references.push(*parent),
+                    SortedSetSource::MapKeys(parent) => references.push(*parent),
+                }
+                for (value, _) in state.lower.iter().chain(state.upper.iter()) {
+                    if let Value::Ref(reference) = value {
+                        references.push(*reference);
+                    }
+                }
+                for reference in references {
+                    if !reference.is_null() && seen.insert(reference) {
+                        roots.push(reference);
+                    }
+                }
+            }
+            let map_views = self
+                .sorted_map_views
+                .lock()
+                .expect("sorted map view lock poisoned");
+            for (view, state) in map_views.iter() {
+                if seen.insert(*view) {
+                    roots.push(*view);
+                }
+                let mut references = vec![*view, state.parent];
+                for (value, _) in state.lower.iter().chain(state.upper.iter()) {
+                    if let Value::Ref(reference) = value {
+                        references.push(*reference);
+                    }
+                }
+                for reference in references {
+                    if !reference.is_null() && seen.insert(reference) {
+                        roots.push(reference);
+                    }
+                }
+            }
+        }
+
+        {
             // A `Map.copyOf` result stays a strong root while its flag is recorded.
             let maps = self
                 .unmodifiable_maps
@@ -2570,6 +2653,80 @@ impl Shared {
                 self,
                 "java/lang/UnsupportedOperationException",
                 format!("{method}: unmodifiable map"),
+            )?));
+        }
+        Ok(())
+    }
+
+    /// Record a `TreeSet` view.
+    pub fn set_sorted_set_view(&self, view: ObjRef, state: SortedSetView) {
+        self.sorted_set_views
+            .lock()
+            .expect("sorted set view lock poisoned")
+            .insert(view, state);
+    }
+
+    /// A `TreeSet` view state, if the object is a view.
+    pub fn sorted_set_view(&self, view: ObjRef) -> Option<SortedSetView> {
+        self.sorted_set_views
+            .lock()
+            .expect("sorted set view lock poisoned")
+            .get(&view)
+            .cloned()
+    }
+
+    /// Whether the object is a `TreeSet` view.
+    pub fn is_sorted_set_view(&self, view: ObjRef) -> bool {
+        self.sorted_set_views
+            .lock()
+            .expect("sorted set view lock poisoned")
+            .contains_key(&view)
+    }
+
+    /// Record a `TreeMap` view.
+    pub fn set_sorted_map_view(&self, view: ObjRef, state: SortedMapView) {
+        self.sorted_map_views
+            .lock()
+            .expect("sorted map view lock poisoned")
+            .insert(view, state);
+    }
+
+    /// A `TreeMap` view state, if the object is a view.
+    pub fn sorted_map_view(&self, view: ObjRef) -> Option<SortedMapView> {
+        self.sorted_map_views
+            .lock()
+            .expect("sorted map view lock poisoned")
+            .get(&view)
+            .cloned()
+    }
+
+    /// Whether the object is a `TreeMap` view.
+    pub fn is_sorted_map_view(&self, view: ObjRef) -> bool {
+        self.sorted_map_views
+            .lock()
+            .expect("sorted map view lock poisoned")
+            .contains_key(&view)
+    }
+
+    /// Reject a mutation on a `TreeSet` view with `UnsupportedOperationException`.
+    pub fn ensure_mutable_set_view(&self, view: ObjRef, method: &str) -> Result<(), VmError> {
+        if self.is_sorted_set_view(view) {
+            return Err(VmError::Thrown(crate::exceptions::new_throwable(
+                self,
+                "java/lang/UnsupportedOperationException",
+                format!("{method}: unmodifiable view"),
+            )?));
+        }
+        Ok(())
+    }
+
+    /// Reject a mutation on a `TreeMap` view with `UnsupportedOperationException`.
+    pub fn ensure_mutable_map_view(&self, view: ObjRef, method: &str) -> Result<(), VmError> {
+        if self.is_sorted_map_view(view) {
+            return Err(VmError::Thrown(crate::exceptions::new_throwable(
+                self,
+                "java/lang/UnsupportedOperationException",
+                format!("{method}: unmodifiable view"),
             )?));
         }
         Ok(())
