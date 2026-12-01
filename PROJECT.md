@@ -154,7 +154,8 @@ M4.6 tracks [#113](https://github.com/yusiwen/rava/issues/113).
 > Current state only, never history. History lives in `docs/slices/` and `docs/notes/`.
 > Keep this under 20 lines and update it in place instead of appending to it.
 
-**Now:** M0–M4 and M5.1 are done; M5.2 is next. M4.6 (#113) is an independent
+**Now:** M0–M4 and M5.1 are done, including the #116 thread-aware lock probes; M5.2 is
+next. M4.6 (#113) is an independent
 collection-compatibility slice; it does not gate M5. Nothing is in progress.
 
 **Serialization:** [#101](https://github.com/yusiwen/rava/issues/101) (serializable lambdas)

@@ -5,14 +5,14 @@
 //! a Java call never holds one of these locks. [`Shared::check_no_locks_held`] is the
 //! probe the interpreter uses to enforce that invariant at call boundaries.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, RwLock};
+use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::VmError;
 use crate::heap::{
@@ -163,44 +163,44 @@ pub struct SortedMapView {
 }
 
 pub struct Shared {
-    classes: RwLock<ClassTable>,
+    classes: TrackedRwLock<ClassTable>,
     heap: Mutex<Heap>,
     /// One class object per `ClassId`, the `(loader, name)` identity. The cache is the
     /// owner of those objects: they are never freed while `Shared` lives, and
     /// [`Shared::roots`] reports them as roots.
-    class_objects: Mutex<HashMap<ClassId, ObjRef>>,
+    class_objects: TrackedMutex<HashMap<ClassId, ObjRef>>,
     /// One primitive class object per [`PrimitiveKind`]. The cache owns the objects, which
     /// are never freed while `Shared` lives and are reported as roots by
     /// [`Shared::roots`].
-    primitive_classes: Mutex<HashMap<PrimitiveKind, ObjRef>>,
+    primitive_classes: TrackedMutex<HashMap<PrimitiveKind, ObjRef>>,
     /// One array class object per component [`ClassRef`]. The cache owns the objects,
     /// which are never freed while `Shared` lives and are reported as roots by
     /// [`Shared::roots`]. The component is the whole identity of an array class.
-    array_classes: Mutex<HashMap<ClassRef, ObjRef>>,
+    array_classes: TrackedMutex<HashMap<ClassRef, ObjRef>>,
     /// One reflected-member object per `(class, kind, name, descriptor)`. The cache owns
     /// the objects, which are never freed while `Shared` lives and are reported as roots
     /// by [`Shared::roots`].
-    reflect_members: Mutex<HashMap<(ClassId, MemberKind, String, String), ObjRef>>,
+    reflect_members: TrackedMutex<HashMap<(ClassId, MemberKind, String, String), ObjRef>>,
     /// One `java.lang.reflect.Type` object per structural type. The cache owns the
     /// objects, which are never freed while `Shared` lives and are reported as roots by
     /// [`Shared::roots`]. A raw class type is not here: it is the class object itself.
-    type_objects: Mutex<HashMap<TypeObject, ObjRef>>,
+    type_objects: TrackedMutex<HashMap<TypeObject, ObjRef>>,
     /// One enum-constant object per `(enum class, constant name)`. The cache owns the
     /// objects, which are never freed while `Shared` lives and are reported as roots by
     /// [`Shared::roots`].
-    enum_constants: Mutex<HashMap<(ClassId, String), ObjRef>>,
+    enum_constants: TrackedMutex<HashMap<(ClassId, String), ObjRef>>,
     /// One canonical string object per interned text. The table owns the objects, which
     /// are never freed while `Shared` lives and are reported as roots by
     /// [`Shared::roots`].
-    interned_strings: Mutex<HashMap<String, ObjRef>>,
+    interned_strings: TrackedMutex<HashMap<String, ObjRef>>,
     /// One generated `java.lang.reflect.Proxy` class per `(defining loader, interfaces)`
     /// tuple. The cache stores [`ClassId`]s rather than heap roots, because a generated
     /// proxy class is an ordinary class-table entry; its class object is owned by
     /// [`Shared::class_object`] and reported as a root there.
-    proxy_classes: Mutex<HashMap<(LoaderId, Vec<ClassId>), ClassId>>,
-    natives: RwLock<HashMap<NativeKey, NativeFn>>,
-    stdout: Mutex<Vec<u8>>,
-    stderr: Mutex<Vec<u8>>,
+    proxy_classes: TrackedMutex<HashMap<(LoaderId, Vec<ClassId>), ClassId>>,
+    natives: TrackedRwLock<HashMap<NativeKey, NativeFn>>,
+    stdout: TrackedMutex<Vec<u8>>,
+    stderr: TrackedMutex<Vec<u8>>,
     /// `PrintStream` objects installed as `System.err`, so their bytes go to the error
     /// capture instead of `System.out`.
     error_streams: Mutex<HashSet<ObjRef>>,
@@ -217,7 +217,7 @@ pub struct Shared {
     /// methods. The log is diagnostic state, not roots: it holds text, never references.
     /// The lock is released before a native returns, so it is never held across a Java
     /// call.
-    unsafe_calls: Mutex<Vec<String>>,
+    unsafe_calls: TrackedMutex<Vec<String>>,
     /// The minimal `java.util.logging` state: the one `Logger` per name and the fields of
     /// every live `LogRecord`.
     jul: Mutex<crate::jul::JulState>,
@@ -270,11 +270,11 @@ pub struct Shared {
     /// which are never freed while `Shared` lives and are reported as roots by
     /// [`Shared::roots`]. A user `ClassLoader` subclass instance is the object for the
     /// child loader [`Shared::loader_id_for`] created for it.
-    loader_objects: Mutex<HashMap<LoaderId, ObjRef>>,
+    loader_objects: TrackedMutex<HashMap<LoaderId, ObjRef>>,
     /// The inverse of [`Shared::loader_objects`]: the loader an object represents. Both
     /// maps are needed because a `Class.getClassLoader` lookup is object-to-loader and a
     /// `ClassLoader` native starts from its receiver object.
-    object_loaders: Mutex<HashMap<ObjRef, LoaderId>>,
+    object_loaders: TrackedMutex<HashMap<ObjRef, LoaderId>>,
     /// Members whose `AccessibleObject.setAccessible(true)` was called.
     ///
     /// The VM performs no access-control check, so this flag only answers
@@ -304,7 +304,7 @@ pub struct Shared {
     /// reference, so it is a side table keyed by [`ObjRef`] rather than a new
     /// [`HeapObject`] variant. [`Shared::roots`] reports the keys, so the attachment is
     /// a strong owner until a collector defines its lifetime.
-    resources: Mutex<crate::resources::ResourceState>,
+    resources: TrackedMutex<crate::resources::ResourceState>,
     /// The Rust state attached to `java.time` objects (M4.5): an instant's epoch
     /// milliseconds, a zone's id and captured offset, a formatter's pattern and zone,
     /// and a locale's tag. Like the resource table it is keyed by [`ObjRef`], so the
@@ -315,7 +315,7 @@ pub struct Shared {
     /// keyed by [`ObjRef`] rather than a new [`HeapObject`] variant, so both objects stay
     /// ordinary class instances. The values name classes and loaders only, so the table
     /// owns no Java references and contributes no roots.
-    services: Mutex<crate::services::ServiceState>,
+    services: TrackedMutex<crate::services::ServiceState>,
     hooks: Hooks,
 }
 
@@ -345,9 +345,187 @@ impl Drop for SafepointGuard<'_> {
 }
 
 thread_local! {
-    /// Heap guards held by the current Rust thread. The no-lock probe is thread-local, so
-    /// another thread holding the heap is not mistaken for this thread's violation.
-    static HEAP_GUARDS_HELD: Cell<usize> = const { Cell::new(0) };
+    /// Guards held by the current Rust thread. The probe is thread-local, so another
+    /// thread holding a lock is not mistaken for this thread's violation.
+    static HELD_LOCKS: RefCell<Vec<(SharedLock, usize)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn mark_held(lock: SharedLock) {
+    HELD_LOCKS.with(|held| {
+        let mut held = held.borrow_mut();
+        if let Some((_, count)) = held.iter_mut().find(|(name, _)| *name == lock) {
+            *count += 1;
+        } else {
+            held.push((lock, 1));
+        }
+    });
+}
+
+fn unmark_held(lock: SharedLock) {
+    HELD_LOCKS.with(|held| {
+        let mut held = held.borrow_mut();
+        if let Some(position) = held.iter().position(|(name, _)| *name == lock) {
+            if held[position].1 > 1 {
+                held[position].1 -= 1;
+            } else {
+                held.remove(position);
+            }
+        }
+    });
+}
+
+fn held_lock() -> Option<SharedLock> {
+    HELD_LOCKS.with(|held| {
+        held.borrow()
+            .iter()
+            .find(|(_, count)| *count > 0)
+            .map(|(lock, _)| *lock)
+    })
+}
+
+/// A mutex whose guard records lock ownership on the current Rust thread.
+struct TrackedMutex<T> {
+    kind: SharedLock,
+    inner: Mutex<T>,
+}
+
+impl<T> TrackedMutex<T> {
+    fn new(kind: SharedLock, value: T) -> Self {
+        Self {
+            kind,
+            inner: Mutex::new(value),
+        }
+    }
+
+    fn lock(&self) -> TrackedMutexGuard<'_, T> {
+        let guard = self.inner.lock().expect("tracked mutex poisoned");
+        mark_held(self.kind);
+        TrackedMutexGuard {
+            kind: self.kind,
+            guard,
+        }
+    }
+}
+
+pub struct TrackedMutexGuard<'a, T> {
+    kind: SharedLock,
+    guard: MutexGuard<'a, T>,
+}
+
+impl<T> TrackedMutexGuard<'_, T> {
+    /// Compatibility with call sites that already unwrap a poisoned standard guard.
+    fn expect(self, _message: &str) -> Self {
+        self
+    }
+}
+
+impl<T> Deref for TrackedMutexGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl<T> DerefMut for TrackedMutexGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
+}
+
+impl<T> Drop for TrackedMutexGuard<'_, T> {
+    fn drop(&mut self) {
+        unmark_held(self.kind);
+    }
+}
+
+/// A read-write lock whose guards record lock ownership on the current Rust thread.
+struct TrackedRwLock<T> {
+    kind: SharedLock,
+    inner: RwLock<T>,
+}
+
+impl<T> TrackedRwLock<T> {
+    fn new(kind: SharedLock, value: T) -> Self {
+        Self {
+            kind,
+            inner: RwLock::new(value),
+        }
+    }
+
+    fn read(&self) -> TrackedRwReadGuard<'_, T> {
+        let guard = self.inner.read().expect("tracked rwlock poisoned");
+        mark_held(self.kind);
+        TrackedRwReadGuard {
+            kind: self.kind,
+            guard,
+        }
+    }
+
+    fn write(&self) -> TrackedRwWriteGuard<'_, T> {
+        let guard = self.inner.write().expect("tracked rwlock poisoned");
+        mark_held(self.kind);
+        TrackedRwWriteGuard {
+            kind: self.kind,
+            guard,
+        }
+    }
+}
+
+struct TrackedRwReadGuard<'a, T> {
+    kind: SharedLock,
+    guard: RwLockReadGuard<'a, T>,
+}
+
+impl<T> TrackedRwReadGuard<'_, T> {
+    fn expect(self, _message: &str) -> Self {
+        self
+    }
+}
+
+impl<T> Deref for TrackedRwReadGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl<T> Drop for TrackedRwReadGuard<'_, T> {
+    fn drop(&mut self) {
+        unmark_held(self.kind);
+    }
+}
+
+struct TrackedRwWriteGuard<'a, T> {
+    kind: SharedLock,
+    guard: RwLockWriteGuard<'a, T>,
+}
+
+impl<T> TrackedRwWriteGuard<'_, T> {
+    fn expect(self, _message: &str) -> Self {
+        self
+    }
+}
+
+impl<T> Deref for TrackedRwWriteGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl<T> DerefMut for TrackedRwWriteGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
+}
+
+impl<T> Drop for TrackedRwWriteGuard<'_, T> {
+    fn drop(&mut self) {
+        unmark_held(self.kind);
+    }
 }
 
 /// A scoped heap guard that also marks the heap as held by the current thread.
@@ -371,7 +549,7 @@ impl DerefMut for HeapGuard<'_> {
 
 impl Drop for HeapGuard<'_> {
     fn drop(&mut self) {
-        HEAP_GUARDS_HELD.with(|held| held.set(held.get().saturating_sub(1)));
+        unmark_held(SharedLock::Heap);
     }
 }
 
@@ -410,19 +588,19 @@ enum VmContainerKind {
 impl Shared {
     pub fn with_bootstrap(source: Arc<dyn ClassSource>) -> Self {
         Self {
-            classes: RwLock::new(ClassTable::with_bootstrap(source)),
+            classes: TrackedRwLock::new(SharedLock::ClassTable, ClassTable::with_bootstrap(source)),
             heap: Mutex::new(Heap::new()),
-            class_objects: Mutex::new(HashMap::new()),
-            primitive_classes: Mutex::new(HashMap::new()),
-            array_classes: Mutex::new(HashMap::new()),
-            reflect_members: Mutex::new(HashMap::new()),
-            type_objects: Mutex::new(HashMap::new()),
-            enum_constants: Mutex::new(HashMap::new()),
-            interned_strings: Mutex::new(HashMap::new()),
-            proxy_classes: Mutex::new(HashMap::new()),
-            natives: RwLock::new(HashMap::new()),
-            stdout: Mutex::new(Vec::new()),
-            stderr: Mutex::new(Vec::new()),
+            class_objects: TrackedMutex::new(SharedLock::ClassObjects, HashMap::new()),
+            primitive_classes: TrackedMutex::new(SharedLock::PrimitiveClasses, HashMap::new()),
+            array_classes: TrackedMutex::new(SharedLock::ArrayClasses, HashMap::new()),
+            reflect_members: TrackedMutex::new(SharedLock::ReflectMembers, HashMap::new()),
+            type_objects: TrackedMutex::new(SharedLock::TypeObjects, HashMap::new()),
+            enum_constants: TrackedMutex::new(SharedLock::EnumConstants, HashMap::new()),
+            interned_strings: TrackedMutex::new(SharedLock::InternedStrings, HashMap::new()),
+            proxy_classes: TrackedMutex::new(SharedLock::ProxyClasses, HashMap::new()),
+            natives: TrackedRwLock::new(SharedLock::NativeRegistry, HashMap::new()),
+            stdout: TrackedMutex::new(SharedLock::Stdout, Vec::new()),
+            stderr: TrackedMutex::new(SharedLock::Stderr, Vec::new()),
             error_streams: Mutex::new(HashSet::new()),
             stream_output: AtomicBool::new(false),
             start_instant: std::time::Instant::now(),
@@ -430,7 +608,7 @@ impl Shared {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|duration| duration.as_millis() as i64)
                 .unwrap_or(0),
-            unsafe_calls: Mutex::new(Vec::new()),
+            unsafe_calls: TrackedMutex::new(SharedLock::UnsafeCalls, Vec::new()),
             jul: Mutex::new(crate::jul::JulState::default()),
             properties: Mutex::new(default_properties()),
             enums: Mutex::new(HashMap::new()),
@@ -447,8 +625,8 @@ impl Shared {
             main_thread: Mutex::new(None),
             threads: Mutex::new(HashMap::new()),
             thread_locals: Mutex::new(HashMap::new()),
-            loader_objects: Mutex::new(HashMap::new()),
-            object_loaders: Mutex::new(HashMap::new()),
+            loader_objects: TrackedMutex::new(SharedLock::LoaderObjects, HashMap::new()),
+            object_loaders: TrackedMutex::new(SharedLock::ObjectLoaders, HashMap::new()),
             accessible: Mutex::new(HashSet::new()),
             throwable_messages: Mutex::new(HashMap::new()),
             package_names: Mutex::new(HashMap::new()),
@@ -459,9 +637,15 @@ impl Shared {
             sorted_map_views: Mutex::new(HashMap::new()),
             throwable_causes: Mutex::new(HashMap::new()),
             throwable_suppressed: Mutex::new(HashMap::new()),
-            resources: Mutex::new(crate::resources::ResourceState::default()),
+            resources: TrackedMutex::new(
+                SharedLock::Resources,
+                crate::resources::ResourceState::default(),
+            ),
             time: Mutex::new(crate::java_time::TimeState::default()),
-            services: Mutex::new(crate::services::ServiceState::default()),
+            services: TrackedMutex::new(
+                SharedLock::ServiceLoaders,
+                crate::services::ServiceState::default(),
+            ),
             hooks: Hooks::default(),
         }
     }
@@ -1725,20 +1909,17 @@ impl Shared {
     /// Lock the heap for a short, scoped operation. Never hold this guard across a
     /// Java call.
     pub fn heap(&self) -> HeapGuard<'_> {
-        HEAP_GUARDS_HELD.with(|held| held.set(held.get() + 1));
-        HeapGuard {
-            guard: self.heap.lock().expect("heap lock poisoned"),
-        }
+        let guard = self.heap.lock().expect("heap lock poisoned");
+        mark_held(SharedLock::Heap);
+        HeapGuard { guard }
     }
 
     /// Lock the resource side table for a short, scoped operation.
     ///
     /// The guard must be released before a Java call or an allocation that loads a class;
     /// every native in [`crate::resources`] does that.
-    pub(crate) fn resource_state(&self) -> MutexGuard<'_, crate::resources::ResourceState> {
-        self.resources
-            .lock()
-            .expect("resource side-table lock poisoned")
+    pub(crate) fn resource_state(&self) -> TrackedMutexGuard<'_, crate::resources::ResourceState> {
+        self.resources.lock()
     }
 
     /// Lock the `java.time` side table for a short, scoped operation.
@@ -1800,10 +1981,8 @@ impl Shared {
     /// The guard must be released before a Java call: instantiating a provider re-enters
     /// the interpreter, which probes this lock. `rava_interp::service_loader` clones the
     /// state it needs and drops the guard before running a constructor.
-    pub fn service_state(&self) -> MutexGuard<'_, crate::services::ServiceState> {
-        self.services
-            .lock()
-            .expect("service-loader side-table lock poisoned")
+    pub fn service_state(&self) -> TrackedMutexGuard<'_, crate::services::ServiceState> {
+        self.services.lock()
     }
 
     /// Every URL for a resource, parent-first through the loader chain.
@@ -2415,101 +2594,11 @@ impl Shared {
     /// Probe the shared locks before entering a Java or native call. Returns the first
     /// lock that is already held, meaning a VM lock would be held across the call.
     ///
-    /// The heap guard is tracked per Rust thread, so a guard held by another thread is not
-    /// reported here. The remaining locks still use `try_lock`; their ownership-aware probe
-    /// lands with the real thread model.
+    /// Every tracked guard records its lock on the current Rust thread, so a guard held by
+    /// another thread is not reported here.
     pub fn check_no_locks_held(&self) -> Result<(), LockHeld> {
-        // Each probe guard is scoped to its own block: the probe checks one lock at a
-        // time and never holds a lock while checking the next.
-        {
-            let _guard = self.classes.try_write().map_err(|_| LockHeld {
-                lock: SharedLock::ClassTable,
-            })?;
-        }
-        if HEAP_GUARDS_HELD.with(|held| held.get() > 0) {
-            return Err(LockHeld {
-                lock: SharedLock::Heap,
-            });
-        }
-        {
-            let _guard = self.class_objects.try_lock().map_err(|_| LockHeld {
-                lock: SharedLock::ClassObjects,
-            })?;
-        }
-        {
-            let _guard = self.primitive_classes.try_lock().map_err(|_| LockHeld {
-                lock: SharedLock::PrimitiveClasses,
-            })?;
-        }
-        {
-            let _guard = self.array_classes.try_lock().map_err(|_| LockHeld {
-                lock: SharedLock::ArrayClasses,
-            })?;
-        }
-        {
-            let _guard = self.reflect_members.try_lock().map_err(|_| LockHeld {
-                lock: SharedLock::ReflectMembers,
-            })?;
-        }
-        {
-            let _guard = self.type_objects.try_lock().map_err(|_| LockHeld {
-                lock: SharedLock::TypeObjects,
-            })?;
-        }
-        {
-            let _guard = self.enum_constants.try_lock().map_err(|_| LockHeld {
-                lock: SharedLock::EnumConstants,
-            })?;
-        }
-        {
-            let _guard = self.interned_strings.try_lock().map_err(|_| LockHeld {
-                lock: SharedLock::InternedStrings,
-            })?;
-        }
-        {
-            let _guard = self.proxy_classes.try_lock().map_err(|_| LockHeld {
-                lock: SharedLock::ProxyClasses,
-            })?;
-        }
-        {
-            let _guard = self.loader_objects.try_lock().map_err(|_| LockHeld {
-                lock: SharedLock::LoaderObjects,
-            })?;
-        }
-        {
-            let _guard = self.object_loaders.try_lock().map_err(|_| LockHeld {
-                lock: SharedLock::ObjectLoaders,
-            })?;
-        }
-        {
-            let _guard = self.natives.try_write().map_err(|_| LockHeld {
-                lock: SharedLock::NativeRegistry,
-            })?;
-        }
-        {
-            let _guard = self.stdout.try_lock().map_err(|_| LockHeld {
-                lock: SharedLock::Stdout,
-            })?;
-        }
-        {
-            let _guard = self.stderr.try_lock().map_err(|_| LockHeld {
-                lock: SharedLock::Stderr,
-            })?;
-        }
-        {
-            let _guard = self.unsafe_calls.try_lock().map_err(|_| LockHeld {
-                lock: SharedLock::UnsafeCalls,
-            })?;
-        }
-        {
-            let _guard = self.resources.try_lock().map_err(|_| LockHeld {
-                lock: SharedLock::Resources,
-            })?;
-        }
-        {
-            let _guard = self.services.try_lock().map_err(|_| LockHeld {
-                lock: SharedLock::ServiceLoaders,
-            })?;
+        if let Some(lock) = held_lock() {
+            return Err(LockHeld { lock });
         }
         Ok(())
     }
@@ -3321,4 +3410,76 @@ fn malformed_descriptor(descriptor: &str) -> VmError {
 
 fn malformed_array_descriptor(descriptor: &str) -> VmError {
     VmError::Native(format!("malformed array descriptor {descriptor}"))
+}
+
+#[cfg(test)]
+mod lock_probe_tests {
+    use super::*;
+    use crate::source::DirectorySource;
+    use std::sync::mpsc;
+
+    fn empty_shared() -> Arc<Shared> {
+        let dir = std::env::temp_dir().join(format!("rava-lock-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Arc::new(Shared::with_bootstrap(Arc::new(DirectorySource::new(dir))))
+    }
+
+    #[test]
+    fn every_tracked_guard_is_reported_for_the_current_thread() {
+        let shared = empty_shared();
+        macro_rules! check_lock {
+            ($expected:expr, $guard:expr) => {{
+                let guard = $guard;
+                assert_eq!(shared.check_no_locks_held().unwrap_err().lock, $expected);
+                drop(guard);
+                assert!(shared.check_no_locks_held().is_ok());
+            }};
+        }
+
+        check_lock!(SharedLock::ClassTable, shared.classes.read());
+        check_lock!(SharedLock::ClassTable, shared.classes.write());
+        check_lock!(SharedLock::Heap, shared.heap());
+        check_lock!(SharedLock::ClassObjects, shared.class_objects.lock());
+        check_lock!(
+            SharedLock::PrimitiveClasses,
+            shared.primitive_classes.lock()
+        );
+        check_lock!(SharedLock::ArrayClasses, shared.array_classes.lock());
+        check_lock!(SharedLock::ReflectMembers, shared.reflect_members.lock());
+        check_lock!(SharedLock::TypeObjects, shared.type_objects.lock());
+        check_lock!(SharedLock::EnumConstants, shared.enum_constants.lock());
+        check_lock!(SharedLock::InternedStrings, shared.interned_strings.lock());
+        check_lock!(SharedLock::ProxyClasses, shared.proxy_classes.lock());
+        check_lock!(SharedLock::LoaderObjects, shared.loader_objects.lock());
+        check_lock!(SharedLock::ObjectLoaders, shared.object_loaders.lock());
+        check_lock!(SharedLock::NativeRegistry, shared.natives.write());
+        check_lock!(SharedLock::Stdout, shared.stdout.lock());
+        check_lock!(SharedLock::Stderr, shared.stderr.lock());
+        check_lock!(SharedLock::UnsafeCalls, shared.unsafe_calls.lock());
+        check_lock!(SharedLock::Resources, shared.resources.lock());
+        check_lock!(SharedLock::ServiceLoaders, shared.services.lock());
+    }
+
+    #[test]
+    fn a_guard_held_by_another_thread_is_not_reported() {
+        let shared = empty_shared();
+        let (started, started_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let holder = {
+            let shared = Arc::clone(&shared);
+            std::thread::spawn(move || {
+                let _guard = shared.classes.write();
+                started.send(()).unwrap();
+                release_rx.recv().unwrap();
+            })
+        };
+
+        started_rx.recv().unwrap();
+        assert!(
+            shared.check_no_locks_held().is_ok(),
+            "another thread's class-table guard is not this thread's violation"
+        );
+        release.send(()).unwrap();
+        holder.join().unwrap();
+    }
 }
