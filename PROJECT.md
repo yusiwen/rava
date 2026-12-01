@@ -7,8 +7,9 @@
 > lives in `docs/slices/`, milestone history in `docs/notes/`, mechanism in
 > `docs/explanation/`. `bash scripts/doc-check.sh .` holds this file to 200 lines.
 
-**Now:** M0–M4 done; M5 is next and not yet sliced · **Last gates:** C2 and the M4 non-web
-Boot application are green (2026-11-26) · **Open decisions:** none
+**Now:** M0–M4 done; M5 is sliced (M5.1–M5.8, M5.1 next); M4.6 is an independent
+collection slice · **Last gates:** C2 and the M4 non-web Boot application are green
+(2026-11-26) · **Open decisions:** none
 
 ## Phase status
 
@@ -103,6 +104,22 @@ process, if wanted, becomes its own phase.
 | M4.3 | Executable-jar launch: manifest parsing, `Main-Class`, `Class-Path` and `rava -jar` | R8 | `cargo test -p rava-cli --test jar_launch` exits 0 | done |
 | M4.4 | Boot nested-jar layout: `BOOT-INF/classes`, `BOOT-INF/lib/*.jar`, nested `jar:` URLs and launcher classpath | R8 | `cargo test -p rava-cli --test nested_jars` exits 0 | done |
 | M4.5 | Non-web Boot gate: real `SpringApplication`, `WebApplicationType.NONE` | R5, R8 | `RAVA_BOOT_ACCEPTANCE=1 cargo test -p rava-cli --test boot_nonweb` exits 0 | done |
+| M5.1 | Concurrent VM foundation: split shared-state locks, thread registry and safepoint stop-the-world | R6 | `cargo test -p rava-vm --test concurrent_foundation` exits 0 | todo |
+| M5.2 | Real OS threads: Thread lifecycle, monitors, `wait`/`notify`, interrupt and `ThreadLocal` | R6 | `cargo test -p rava-interp --test threads` exits 0 | todo |
+| M5.3 | Java memory model: volatile/final visibility, atomics, fences and happens-before | R6 | `cargo test -p rava-interp --test memory_model` exits 0 | todo |
+| M5.4 | `java.util.concurrent`: executors, futures, queues, latches, locks and concurrent collections | R6 | `cargo test -p rava-interp --test concurrency` exits 0 | todo |
+| M5.5 | References and `Cleaner`: weak/soft/phantom, `ReferenceQueue`, `Cleaner`, `WeakHashMap` and direct buffers | R7 | `cargo test -p rava-interp --test references` exits 0 | todo |
+| M5.6 | Class unloading: defining-loader and class reachability, reclamation and reload | R7 | `cargo test -p rava-vm --test class_unloading` exits 0 | todo |
+| M5.7 | Tomcat 10.1.55 runtime: connector/worker threads, concurrent requests and `ThreadLocal` isolation | R6 | `RAVA_TOMCAT_ACCEPTANCE=1 cargo test -p rava-cli --test tomcat_gate` exits 0 | todo |
+| M5.8 | M5 gate: selected JCStress suite, lost-update counters and milestone review | R6, R7 | `bash scripts/m5-gate.sh` exits 0 | todo |
+
+### Independent slices
+
+| Id | Slice | Requirements | Acceptance command | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| M4.6 | Collection compatibility: view write-through, reverse comparator and `Set`/`List.copyOf` (#113) | R5 | `cargo test -p rava-cli --test collection_contracts` exits 0 | todo |
+
+M4.6 tracks [#113](https://github.com/yusiwen/rava/issues/113).
 
 ## Slice records
 
@@ -136,16 +153,20 @@ process, if wanted, becomes its own phase.
 > Current state only, never history. History lives in `docs/slices/` and `docs/notes/`.
 > Keep this under 20 lines and update it in place instead of appending to it.
 
-**Now:** M0–M4 are done. M5 (concurrency, Java memory model, references, cleaner, Tomcat)
-is next but is not sliced yet; nothing is in progress.
+**Now:** M0–M4 are done; M5 is sliced as M5.1–M5.8, with M5.1 next. M4.6 (#113) is an
+independent collection-compatibility slice; it does not gate M5. Nothing is in progress.
+
+**Serialization:** [#101](https://github.com/yusiwen/rava/issues/101) (serializable lambdas)
+needs JDK object streams; no M5–M7 gate depends on it, so it stays a separate later target
+and is not an M5 slice.
 
 **Gates that must stay green:** `cargo xtask ci`; `RAVA_C2_ACCEPTANCE=1 cargo test -p
 rava-cli --test c2_gate`; `RAVA_BOOT_ACCEPTANCE=1 cargo test -p rava-cli --test boot_nonweb`;
 `cargo run -p rava-cli -- compat check`.
 
 1. Run `bash scripts/doc-check.sh .` first; then read `## Phase status` and `## Slices`.
-   The first row that is not `done` is where to continue. If the ledger and the code
-   disagree, the code wins — fix the ledger.
+   **M5.1** is the next slice; M4.6 is independent and may run in parallel. If the ledger
+   and the code disagree, the code wins — fix the ledger.
 2. Read `docs/slices/M4.md` for the shape and the boundaries the last milestone left.
 3. Read the ADRs that govern the next work: 0007 (threads and the memory model) and 0008
    (references and cleaner).
