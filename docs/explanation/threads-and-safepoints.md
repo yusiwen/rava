@@ -27,8 +27,9 @@ ownership coherent while it is stopped?
    unregistering between the request and the acknowledgement.
 5. Dropping the guard resumes every thread; the registry lock is released after the threads
    are told to continue.
-6. `HeapGuard` increments a thread-local heap count on acquisition and decrements it on
-   drop. `check_no_locks_held` reports the heap only for the current thread.
+6. `HeapGuard` and the tracked mutex/RwLock guards record their `SharedLock` on the current
+   Rust thread and remove it on drop. `check_no_locks_held` reports only the current
+   thread's guards.
 
 ## Evidence
 
@@ -44,8 +45,8 @@ ownership coherent while it is stopped?
 
 - M5.1 supplies the registry and cooperative parking seam; the real OS-thread execution,
   Java `Thread` API, monitors and `ThreadLocal` are M5.2.
-- The heap probe is thread-local; the other `check_no_locks_held` locks still use
-  `try_lock`, so their ownership-aware probe lands with the real thread model.
+- Every `check_no_locks_held` lock is tracked per Rust thread; side tables outside
+  `SharedLock` are not part of the probe.
 - A registered thread must poll `park_at_safepoint`; this is cooperative, not preemptive.
 - There is no collector yet. `registered_roots` publishes a snapshot; reachability and
   enqueueing are M5.5.
