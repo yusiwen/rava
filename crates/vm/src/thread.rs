@@ -5,10 +5,12 @@
 //! Every active Java frame owns a [`FrameRootsGuard`], so a thread can report the
 //! references held by all of its frames, including nested `invokestatic` frames.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 
 use crate::heap::ObjRef;
+use crate::value::Value;
 
 #[derive(Debug)]
 struct FrameRoots {
@@ -52,6 +54,9 @@ pub struct ThreadState {
     monitors: Mutex<Vec<MonitorEntry>>,
     pause: Mutex<SafepointPause>,
     pause_signal: Condvar,
+    thread_object: Mutex<Option<ObjRef>>,
+    thread_locals: Mutex<HashMap<ObjRef, Value>>,
+    interrupted: AtomicBool,
 }
 
 impl ThreadState {
@@ -66,7 +71,89 @@ impl ThreadState {
             monitors: Mutex::new(Vec::new()),
             pause: Mutex::new(SafepointPause::default()),
             pause_signal: Condvar::new(),
+            thread_object: Mutex::new(None),
+            thread_locals: Mutex::new(HashMap::new()),
+            interrupted: AtomicBool::new(false),
         }
+    }
+
+    /// Set this thread's interrupt flag.
+    pub fn interrupt(&self) {
+        self.interrupted.store(true, Ordering::SeqCst);
+    }
+
+    /// Read this thread's interrupt flag.
+    pub fn is_interrupted(&self) -> bool {
+        self.interrupted.load(Ordering::SeqCst)
+    }
+
+    /// Read and clear this thread's interrupt flag.
+    pub fn take_interrupted(&self) -> bool {
+        self.interrupted.swap(false, Ordering::SeqCst)
+    }
+
+    /// The `java.lang.Thread` object for this VM thread.
+    pub fn thread_object(&self) -> Option<ObjRef> {
+        *self
+            .thread_object
+            .lock()
+            .expect("thread-object lock poisoned")
+    }
+
+    /// Associate this VM thread with its `java.lang.Thread` object.
+    pub fn set_thread_object(&self, reference: ObjRef) {
+        *self
+            .thread_object
+            .lock()
+            .expect("thread-object lock poisoned") = Some(reference);
+    }
+
+    /// The value stored in a `ThreadLocal`, if it was set for this thread.
+    pub fn thread_local(&self, reference: ObjRef) -> Option<Value> {
+        self.thread_locals
+            .lock()
+            .expect("thread-local lock poisoned")
+            .get(&reference)
+            .copied()
+    }
+
+    /// Store a value in a `ThreadLocal` for this thread.
+    pub fn set_thread_local(&self, reference: ObjRef, value: Value) {
+        self.thread_locals
+            .lock()
+            .expect("thread-local lock poisoned")
+            .insert(reference, value);
+    }
+
+    /// Remove a `ThreadLocal`'s value for this thread.
+    pub fn remove_thread_local(&self, reference: ObjRef) {
+        self.thread_locals
+            .lock()
+            .expect("thread-local lock poisoned")
+            .remove(&reference);
+    }
+
+    /// The references retained by this thread's object and thread-local values.
+    pub fn thread_local_roots(&self) -> Vec<ObjRef> {
+        let mut roots = Vec::new();
+        if let Some(reference) = self.thread_object() {
+            if !reference.is_null() {
+                roots.push(reference);
+            }
+        }
+        for value in self
+            .thread_locals
+            .lock()
+            .expect("thread-local lock poisoned")
+            .values()
+        {
+            if let Value::Ref(reference) = value {
+                if !reference.is_null() {
+                    roots.push(*reference);
+                }
+            }
+        }
+        roots
     }
 
     /// Ask this thread to park at its next safepoint.

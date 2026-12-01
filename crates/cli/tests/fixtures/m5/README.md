@@ -1,10 +1,10 @@
 # m5 — the M5 boundary fixture
 
 `demo/M5Probe` is ordinary Java compiled with `javac --release 17`; it exercises the
-single-threaded VM's declared M5 boundary (`docs/explanation/class-loading-and-libraries.md`
-§5e, `docs/slices/M4.md` M4.5):
+remaining declared concurrency boundary (`docs/explanation/class-loading-and-libraries.md`
+§5e, `docs/slices/M4.md` M4.5). M5.2 moved `Thread.start` to real threads, so the thread
+methods are no longer pinned here:
 
-- `Thread.start` does not run the task, `join` returns, `isAlive()` is true;
 - `CountDownLatch.getCount()` answers, `await()` with a positive count would block;
 - `LinkedBlockingQueue.offer` is non-blocking, `put`/`take` would block;
 - an `Executors` factory would need a worker;
