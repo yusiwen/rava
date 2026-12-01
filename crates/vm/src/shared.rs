@@ -5,8 +5,10 @@
 //! a Java call never holds one of these locks. [`Shared::check_no_locks_held`] is the
 //! probe the interpreter uses to enforce that invariant at call boundaries.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -259,6 +261,8 @@ pub struct Shared {
     references: Mutex<HashMap<ObjRef, ObjRef>>,
     /// The one `java.lang.Thread` object `Thread.currentThread` returns.
     main_thread: Mutex<Option<ObjRef>>,
+    /// The live `ThreadState`s that a stop-the-world request must include.
+    threads: Mutex<HashMap<u64, Arc<ThreadState>>>,
     /// One value per `java.lang.ThreadLocal` object. There is one thread until M5, so the
     /// map is the thread-local storage.
     thread_locals: Mutex<HashMap<ObjRef, Value>>,
@@ -313,6 +317,62 @@ pub struct Shared {
     /// owns no Java references and contributes no roots.
     services: Mutex<crate::services::ServiceState>,
     hooks: Hooks,
+}
+
+/// A stopped world held by [`Shared::stop_the_world`].
+///
+/// The registry guard stays held for the guard's lifetime, so no thread can register or
+/// unregister while its roots are being inspected. Dropping the guard resumes every thread
+/// and releases the registry.
+pub struct SafepointGuard<'a> {
+    _registry: MutexGuard<'a, HashMap<u64, Arc<ThreadState>>>,
+    threads: Vec<Arc<ThreadState>>,
+}
+
+impl SafepointGuard<'_> {
+    /// The threads that acknowledged the stop.
+    pub fn threads(&self) -> &[Arc<ThreadState>] {
+        &self.threads
+    }
+}
+
+impl Drop for SafepointGuard<'_> {
+    fn drop(&mut self) {
+        for thread in &self.threads {
+            thread.resume_park();
+        }
+    }
+}
+
+thread_local! {
+    /// Heap guards held by the current Rust thread. The no-lock probe is thread-local, so
+    /// another thread holding the heap is not mistaken for this thread's violation.
+    static HEAP_GUARDS_HELD: Cell<usize> = const { Cell::new(0) };
+}
+
+/// A scoped heap guard that also marks the heap as held by the current thread.
+pub struct HeapGuard<'a> {
+    guard: MutexGuard<'a, Heap>,
+}
+
+impl Deref for HeapGuard<'_> {
+    type Target = Heap;
+
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl DerefMut for HeapGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
+}
+
+impl Drop for HeapGuard<'_> {
+    fn drop(&mut self) {
+        HEAP_GUARDS_HELD.with(|held| held.set(held.get().saturating_sub(1)));
+    }
 }
 
 /// The system properties the runtime starts with.
@@ -385,6 +445,7 @@ impl Shared {
             parameters: Mutex::new(HashMap::new()),
             references: Mutex::new(HashMap::new()),
             main_thread: Mutex::new(None),
+            threads: Mutex::new(HashMap::new()),
             thread_locals: Mutex::new(HashMap::new()),
             loader_objects: Mutex::new(HashMap::new()),
             object_loaders: Mutex::new(HashMap::new()),
@@ -1663,8 +1724,11 @@ impl Shared {
 
     /// Lock the heap for a short, scoped operation. Never hold this guard across a
     /// Java call.
-    pub fn heap(&self) -> MutexGuard<'_, Heap> {
-        self.heap.lock().expect("heap lock poisoned")
+    pub fn heap(&self) -> HeapGuard<'_> {
+        HEAP_GUARDS_HELD.with(|held| held.set(held.get() + 1));
+        HeapGuard {
+            guard: self.heap.lock().expect("heap lock poisoned"),
+        }
     }
 
     /// Lock the resource side table for a short, scoped operation.
@@ -1776,6 +1840,76 @@ impl Shared {
 
     pub fn thread_state(&self, id: u64) -> ThreadState {
         ThreadState::new(id)
+    }
+
+    /// Register a thread for safepoint coordination.
+    ///
+    /// The id must be unique for the lifetime of the registry entry. A caller that already
+    /// owns a [`ThreadState`] can keep using [`Shared::thread_state`]; this method is the
+    /// registration seam a real OS thread uses before it starts executing Java code.
+    pub fn register_thread(&self, id: u64) -> Result<Arc<ThreadState>, VmError> {
+        let mut threads = self.threads.lock().expect("thread registry lock poisoned");
+        if threads.contains_key(&id) {
+            return Err(VmError::Native(format!(
+                "thread id {id} is already registered"
+            )));
+        }
+        let thread = Arc::new(ThreadState::new(id));
+        threads.insert(id, Arc::clone(&thread));
+        Ok(thread)
+    }
+
+    /// Remove a registered thread, if it is still the registry's entry for its id.
+    pub fn unregister_thread(&self, thread: &Arc<ThreadState>) -> bool {
+        let mut threads = self.threads.lock().expect("thread registry lock poisoned");
+        let id = thread.id();
+        if threads
+            .get(&id)
+            .is_some_and(|registered| Arc::ptr_eq(registered, thread))
+        {
+            threads.remove(&id);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A snapshot of the registered threads, in registry order.
+    pub fn registered_threads(&self) -> Vec<Arc<ThreadState>> {
+        self.threads
+            .lock()
+            .expect("thread registry lock poisoned")
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// The roots published by every registered thread's active frames.
+    pub fn registered_roots(&self) -> Vec<ObjRef> {
+        let threads = self.registered_threads();
+        let borrowed: Vec<&ThreadState> = threads.iter().map(|thread| thread.as_ref()).collect();
+        self.roots(&borrowed)
+    }
+
+    /// Stop every registered thread at a safepoint and hold the registry open until the
+    /// returned guard is dropped.
+    ///
+    /// Registration and unregistration block while the guard lives, so a thread cannot
+    /// disappear between the request and the acknowledgement. The caller must not itself
+    /// be registered: waiting for the world would wait for the caller.
+    pub fn stop_the_world(&self) -> SafepointGuard<'_> {
+        let registry = self.threads.lock().expect("thread registry lock poisoned");
+        let threads: Vec<Arc<ThreadState>> = registry.values().cloned().collect();
+        for thread in &threads {
+            thread.request_park();
+        }
+        for thread in &threads {
+            thread.wait_until_parked();
+        }
+        SafepointGuard {
+            _registry: registry,
+            threads,
+        }
     }
 
     /// The reference and class-unloading hook registry. M0 registers callbacks only;
@@ -2281,8 +2415,9 @@ impl Shared {
     /// Probe the shared locks before entering a Java or native call. Returns the first
     /// lock that is already held, meaning a VM lock would be held across the call.
     ///
-    /// M0 runs one thread, so a held lock is reported as held; the probe cannot yet
-    /// distinguish this thread's guard from another thread's, which M5 will need.
+    /// The heap guard is tracked per Rust thread, so a guard held by another thread is not
+    /// reported here. The remaining locks still use `try_lock`; their ownership-aware probe
+    /// lands with the real thread model.
     pub fn check_no_locks_held(&self) -> Result<(), LockHeld> {
         // Each probe guard is scoped to its own block: the probe checks one lock at a
         // time and never holds a lock while checking the next.
@@ -2291,10 +2426,10 @@ impl Shared {
                 lock: SharedLock::ClassTable,
             })?;
         }
-        {
-            let _guard = self.heap.try_lock().map_err(|_| LockHeld {
+        if HEAP_GUARDS_HELD.with(|held| held.get() > 0) {
+            return Err(LockHeld {
                 lock: SharedLock::Heap,
-            })?;
+            });
         }
         {
             let _guard = self.class_objects.try_lock().map_err(|_| LockHeld {

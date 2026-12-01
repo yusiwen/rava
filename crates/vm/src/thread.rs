@@ -5,8 +5,8 @@
 //! Every active Java frame owns a [`FrameRootsGuard`], so a thread can report the
 //! references held by all of its frames, including nested `invokestatic` frames.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex};
 
 use crate::heap::ObjRef;
 
@@ -35,6 +35,12 @@ struct MonitorEntry {
     count: usize,
 }
 
+#[derive(Debug, Default)]
+struct SafepointPause {
+    requested: bool,
+    parked: bool,
+}
+
 #[derive(Debug)]
 pub struct ThreadState {
     id: u64,
@@ -44,6 +50,8 @@ pub struct ThreadState {
     next_frame: AtomicU64,
     frames: Mutex<Vec<FrameRoots>>,
     monitors: Mutex<Vec<MonitorEntry>>,
+    pause: Mutex<SafepointPause>,
+    pause_signal: Condvar,
 }
 
 impl ThreadState {
@@ -56,7 +64,72 @@ impl ThreadState {
             next_frame: AtomicU64::new(0),
             frames: Mutex::new(Vec::new()),
             monitors: Mutex::new(Vec::new()),
+            pause: Mutex::new(SafepointPause::default()),
+            pause_signal: Condvar::new(),
         }
+    }
+
+    /// Ask this thread to park at its next safepoint.
+    ///
+    /// The request is separate from [`Self::request_safepoint`], which is the interpreter's
+    /// polling handshake. A collector uses this method together with
+    /// [`Shared::stop_the_world`](crate::Shared::stop_the_world), which waits until every
+    /// registered thread has entered [`Self::park_at_safepoint`].
+    pub fn request_park(&self) {
+        self.pause
+            .lock()
+            .expect("safepoint park lock poisoned")
+            .requested = true;
+    }
+
+    /// Park at a safepoint if a stop-the-world request is pending.
+    ///
+    /// Returns `false` when no request is pending, so an interpreter can call this at an
+    /// instruction boundary without blocking. When a request is pending, this publishes
+    /// `parked` and waits until the collector resumes the world.
+    pub fn park_at_safepoint(&self) -> bool {
+        let mut state = self.pause.lock().expect("safepoint park lock poisoned");
+        if !state.requested {
+            return false;
+        }
+        state.parked = true;
+        self.pause_signal.notify_all();
+        while state.requested {
+            state = self
+                .pause_signal
+                .wait(state)
+                .expect("safepoint park lock poisoned");
+        }
+        state.parked = false;
+        self.pause_signal.notify_all();
+        true
+    }
+
+    /// Wait until this thread is parked at a requested safepoint.
+    pub fn wait_until_parked(&self) {
+        let mut state = self.pause.lock().expect("safepoint park lock poisoned");
+        while !state.parked {
+            state = self
+                .pause_signal
+                .wait(state)
+                .expect("safepoint park lock poisoned");
+        }
+    }
+
+    /// Release a parked thread and clear the stop-the-world request.
+    pub fn resume_park(&self) {
+        let mut state = self.pause.lock().expect("safepoint park lock poisoned");
+        state.requested = false;
+        state.parked = false;
+        self.pause_signal.notify_all();
+    }
+
+    /// Whether the thread is currently parked at a safepoint.
+    pub fn is_parked(&self) -> bool {
+        self.pause
+            .lock()
+            .expect("safepoint park lock poisoned")
+            .parked
     }
 
     /// Enter `reference`'s monitor, incrementing its reentrancy count.
