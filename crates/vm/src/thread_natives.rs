@@ -68,6 +68,11 @@ pub fn register_natives(shared: &Shared) {
         "()Ljava/lang/String;",
         thread_group_name,
     );
+    for descriptor in ["()V", "(J)V", "(JI)V"] {
+        shared.register_native("java/lang/Object", "wait", descriptor, object_wait);
+    }
+    shared.register_native("java/lang/Object", "notify", "()V", object_notify);
+    shared.register_native("java/lang/Object", "notifyAll", "()V", object_notify_all);
     shared.register_native(
         "java/lang/ThreadGroup",
         "getParent",
@@ -101,12 +106,12 @@ pub fn register_natives(shared: &Shared) {
     shared.register_native(THREAD_CLASS, "getId", "()J", thread_get_id);
     shared.register_native(THREAD_CLASS, "getPriority", "()I", thread_get_priority);
     shared.register_native(THREAD_CLASS, "setPriority", "(I)V", thread_noop);
-    shared.register_native(THREAD_CLASS, "sleep", "(J)V", thread_noop);
-    shared.register_native(THREAD_CLASS, "sleep", "(JI)V", thread_noop);
-    shared.register_native(THREAD_CLASS, "yield", "()V", thread_noop);
-    shared.register_native(THREAD_CLASS, "interrupt", "()V", thread_noop);
-    shared.register_native(THREAD_CLASS, "isInterrupted", "()Z", thread_false);
-    shared.register_native(THREAD_CLASS, "interrupted", "()Z", thread_false);
+    shared.register_native(THREAD_CLASS, "sleep", "(J)V", thread_sleep);
+    shared.register_native(THREAD_CLASS, "sleep", "(JI)V", thread_sleep);
+    shared.register_native(THREAD_CLASS, "yield", "()V", thread_yield);
+    shared.register_native(THREAD_CLASS, "interrupt", "()V", thread_interrupt);
+    shared.register_native(THREAD_CLASS, "isInterrupted", "()Z", thread_is_interrupted);
+    shared.register_native(THREAD_CLASS, "interrupted", "()Z", thread_interrupted);
     shared.register_native(THREAD_CLASS, "isAlive", "()Z", thread_true);
     shared.register_native(THREAD_CLASS, "join", "()V", thread_noop);
     shared.register_native(THREAD_CLASS, "join", "(J)V", thread_noop);
@@ -200,56 +205,95 @@ fn current_class_loader(
 }
 
 fn thread_local_get(
-    shared: &Shared,
-    _thread: &ThreadState,
+    _shared: &Shared,
+    thread: &ThreadState,
     _loader: LoaderId,
     receiver: ObjRef,
     _args: &[Value],
 ) -> Result<Option<Value>, VmError> {
     Ok(Some(
-        shared
+        thread
             .thread_local(receiver)
             .unwrap_or(Value::Ref(ObjRef::NULL)),
     ))
 }
 
 fn thread_local_set(
-    shared: &Shared,
-    _thread: &ThreadState,
+    _shared: &Shared,
+    thread: &ThreadState,
     _loader: LoaderId,
     receiver: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmError> {
     let value = args.first().copied().unwrap_or(Value::Ref(ObjRef::NULL));
-    shared.set_thread_local(receiver, value);
+    thread.set_thread_local(receiver, value);
     Ok(None)
 }
 
 fn thread_local_remove(
-    shared: &Shared,
-    _thread: &ThreadState,
+    _shared: &Shared,
+    thread: &ThreadState,
     _loader: LoaderId,
     receiver: ObjRef,
     _args: &[Value],
 ) -> Result<Option<Value>, VmError> {
-    shared.remove_thread_local(receiver);
+    thread.remove_thread_local(receiver);
     Ok(None)
 }
 
 fn thread_current(
     shared: &Shared,
-    _thread: &ThreadState,
+    thread: &ThreadState,
     _loader: LoaderId,
     _receiver: ObjRef,
     _args: &[Value],
 ) -> Result<Option<Value>, VmError> {
-    if let Some(reference) = shared.main_thread() {
+    if let Some(reference) = thread.thread_object() {
         return Ok(Some(Value::Ref(reference)));
     }
     let class = shared.load_library_class(THREAD_CLASS)?;
     let reference = shared.allocate_instance(class)?;
-    shared.set_main_thread(reference);
+    thread.set_thread_object(reference);
     Ok(Some(Value::Ref(reference)))
+}
+
+fn object_wait(
+    shared: &Shared,
+    thread: &ThreadState,
+    _loader: LoaderId,
+    receiver: ObjRef,
+    _args: &[Value],
+) -> Result<Option<Value>, VmError> {
+    shared
+        .monitor_wait(thread.id(), receiver)
+        .map_err(|error| VmError::Native(format!("IllegalMonitorStateException: {error:?}")))?;
+    Ok(None)
+}
+
+fn object_notify(
+    shared: &Shared,
+    thread: &ThreadState,
+    _loader: LoaderId,
+    receiver: ObjRef,
+    _args: &[Value],
+) -> Result<Option<Value>, VmError> {
+    shared
+        .monitor_notify(thread.id(), receiver, false)
+        .map_err(|error| VmError::Native(format!("IllegalMonitorStateException: {error:?}")))?;
+    Ok(None)
+}
+
+fn object_notify_all(
+    shared: &Shared,
+    thread: &ThreadState,
+    _loader: LoaderId,
+    receiver: ObjRef,
+    _args: &[Value],
+) -> Result<Option<Value>, VmError> {
+    shared
+        .monitor_notify(thread.id(), receiver, true)
+        .map_err(|error| VmError::Native(format!("IllegalMonitorStateException: {error:?}")))?;
+    Ok(None)
 }
 
 fn thread_get_name(
@@ -283,13 +327,100 @@ fn thread_get_state(
 }
 
 fn thread_get_id(
+    shared: &Shared,
+    thread: &ThreadState,
+    _loader: LoaderId,
+    receiver: ObjRef,
+    _args: &[Value],
+) -> Result<Option<Value>, VmError> {
+    let id = shared
+        .thread_state_for(receiver)
+        .map(|state| state.id())
+        .unwrap_or_else(|| thread.id());
+    Ok(Some(Value::Long(id as i64)))
+}
+
+fn thread_sleep(
+    _shared: &Shared,
+    thread: &ThreadState,
+    _loader: LoaderId,
+    _receiver: ObjRef,
+    args: &[Value],
+) -> Result<Option<Value>, VmError> {
+    let millis = match args.first().copied() {
+        Some(Value::Long(value)) => value.max(0) as u64,
+        _ => {
+            return Err(VmError::Native(
+                "Thread.sleep expects a millisecond argument".to_owned(),
+            ));
+        }
+    };
+    let nanos = match args.get(1).copied() {
+        Some(Value::Int(value)) => value.max(0) as u32,
+        _ => 0,
+    };
+    if thread.take_interrupted() {
+        return Err(VmError::Native("InterruptedException".to_owned()));
+    }
+    if millis == 0 && nanos == 0 {
+        std::thread::yield_now();
+    } else {
+        std::thread::sleep(std::time::Duration::new(millis, nanos.min(999_999_999)));
+    }
+    if thread.take_interrupted() {
+        return Err(VmError::Native("InterruptedException".to_owned()));
+    }
+    Ok(None)
+}
+
+fn thread_yield(
     _shared: &Shared,
     _thread: &ThreadState,
     _loader: LoaderId,
     _receiver: ObjRef,
     _args: &[Value],
 ) -> Result<Option<Value>, VmError> {
-    Ok(Some(Value::Long(1)))
+    std::thread::yield_now();
+    Ok(None)
+}
+
+fn thread_interrupt(
+    shared: &Shared,
+    thread: &ThreadState,
+    _loader: LoaderId,
+    receiver: ObjRef,
+    _args: &[Value],
+) -> Result<Option<Value>, VmError> {
+    if let Some(state) = shared.thread_state_for(receiver) {
+        state.interrupt();
+    } else if thread.thread_object() == Some(receiver) {
+        thread.interrupt();
+    }
+    Ok(None)
+}
+
+fn thread_is_interrupted(
+    shared: &Shared,
+    thread: &ThreadState,
+    _loader: LoaderId,
+    receiver: ObjRef,
+    _args: &[Value],
+) -> Result<Option<Value>, VmError> {
+    let interrupted = shared
+        .thread_state_for(receiver)
+        .map(|state| state.is_interrupted())
+        .unwrap_or_else(|| thread.thread_object() == Some(receiver) && thread.is_interrupted());
+    Ok(Some(Value::Int(i32::from(interrupted))))
+}
+
+fn thread_interrupted(
+    _shared: &Shared,
+    thread: &ThreadState,
+    _loader: LoaderId,
+    _receiver: ObjRef,
+    _args: &[Value],
+) -> Result<Option<Value>, VmError> {
+    Ok(Some(Value::Int(i32::from(thread.take_interrupted()))))
 }
 
 fn thread_get_priority(
@@ -336,16 +467,6 @@ fn thread_identity(
             "InheritableThreadLocal.childValue is missing its argument".to_owned(),
         )),
     }
-}
-
-fn thread_false(
-    _shared: &Shared,
-    _thread: &ThreadState,
-    _loader: LoaderId,
-    _receiver: ObjRef,
-    _args: &[Value],
-) -> Result<Option<Value>, VmError> {
-    Ok(Some(Value::Int(0)))
 }
 
 fn thread_true(

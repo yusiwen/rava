@@ -316,10 +316,11 @@ Rendering the startup log line is real work, not formatting: Boot wraps it in a
 `Starting application using Java 17 with PID …`. Those APIs are the general
 manifest/package surface in `crates/vm/src/manifest.rs`, not a Boot special case.
 
-The M4.5 boundary is honest about the seams: the VM is single-threaded until M5
-(`Thread.start` does not run the task and `Thread.isAlive` answers true for every Thread
-object, `CountDownLatch.await` and `LinkedBlockingQueue.put`/`take` fail only when they
-would block, no executor factory creates workers); a missing class literal throws the
+The M4.5 boundary is honest about the seams. M5.2 now runs `Thread.start` on a real OS
+thread with `join`, `isAlive`, `currentThread`, per-thread `ThreadLocal` and
+`synchronized` monitors; the remaining boundary is `CountDownLatch.await` and
+`LinkedBlockingQueue.put`/`take` failing only when they would block, and no executor
+factory creating workers. A missing class literal throws the
 JVM's catchable `NoClassDefFoundError`; an omitted C1 superclass ends a resolution walk
 rather than inventing members; Java stack traces are not recorded, so
 `Throwable.getStackTrace` returns an empty array; and the full auto-configuration graph is

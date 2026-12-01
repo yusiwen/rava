@@ -54,6 +54,7 @@ pub mod service_loader;
 pub mod sorted_collections;
 pub mod stack_walker;
 pub mod streams;
+pub mod thread_runtime;
 pub mod tree_views;
 pub mod unsafe_natives;
 
@@ -99,6 +100,7 @@ pub fn register_all(shared: &Shared) -> Result<(), VmError> {
     sorted_collections::register_natives(shared);
     immutable::register_natives(shared);
     tree_views::register_natives(shared);
+    thread_runtime::register_natives(shared);
     functional::register_natives(shared);
     interface_defaults::register_natives(shared);
     iterables::register_natives(shared);
@@ -881,11 +883,15 @@ fn execute(
             }
             Instr::MonitorEnter => {
                 let reference = pop_reference(frame)?;
-                thread.monitor_enter(reference)?;
+                shared
+                    .monitor_enter(thread.id(), reference)
+                    .map_err(InterpError::from)?;
             }
             Instr::MonitorExit => {
                 let reference = pop_reference(frame)?;
-                thread.monitor_exit(reference)?;
+                shared
+                    .monitor_exit(thread.id(), reference)
+                    .map_err(InterpError::from)?;
             }
             Instr::Athrow => {
                 let throwable = throw_reference(frame)?;

@@ -10,9 +10,9 @@
 //! `VmError`, so the catch body never runs; each test asserts both halves: the operation
 //! aborts at the Rust level and the Java handler was skipped.
 //!
-//! These tests pin the pre-M5 answers on purpose. M5 owns replacing them (the M4.5 slice
-//! record in `docs/slices/M4.md` names the split), so a failure here when threads land is
-//! the boundary moving, not a regression.
+//! These tests pin the remaining pre-M5 concurrency answers. M5.2 moved `Thread.start`
+//! to real threads; the latch, queue, executor and stack boundaries remain here until
+//! their slices land.
 //!
 //! No pinned jars are needed; the fixture imports `java.*` only.
 
@@ -85,19 +85,6 @@ fn assert_vm_abort(result: Result<Option<Value>, InterpError>, fragment: &str) {
         ),
         other => panic!("expected a VmError native abort naming {fragment:?}, found {other:?}"),
     }
-}
-
-#[test]
-fn thread_start_runs_no_work_and_join_returns() {
-    let fixture = fixture();
-    assert!(
-        !bool_value(&fixture, "threadStartRan"),
-        "Thread.start must not run the runnable on the single-threaded VM"
-    );
-    assert!(
-        bool_value(&fixture, "threadIsAlive"),
-        "Thread.isAlive is true while threads do not exist (documented M5 boundary)"
-    );
 }
 
 #[test]

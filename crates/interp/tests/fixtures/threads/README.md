@@ -1,0 +1,15 @@
+# threads — the M5.2 thread fixture
+
+`demo.ThreadProbe` is ordinary Java compiled with `javac --release 17`. It exercises the
+real-thread path: parent/child `ThreadLocal` isolation, a 40,000-increment synchronized
+counter, `wait`/`notifyAll`, an interrupt-flag loop and `Thread.currentThread` identity.
+
+The compiled class is committed so CI needs no JDK.
+
+Rebuild after editing the source (needs a JDK 17 `javac`):
+
+```sh
+JAVAC=/path/to/jdk-17/bin/javac
+"$JAVAC" --release 17 -d crates/interp/tests/fixtures/threads/classes \
+  crates/interp/tests/fixtures/threads/src/demo/ThreadProbe.java
+```

@@ -1,9 +1,9 @@
-# Threads and safepoints
+# Threads, safepoints and Java monitors
 
 ## Question
 
-How does a registered VM thread stop at a safepoint, and what keeps roots and heap
-ownership coherent while it is stopped?
+How does a registered VM thread stop at a safepoint, how does a Java thread run and
+synchronize, and where do thread-local values live?
 
 ## Entry points
 
@@ -14,6 +14,9 @@ ownership coherent while it is stopped?
   [`crates/vm/src/thread.rs`](../../crates/vm/src/thread.rs).
 - `HeapGuard`, returned by `Shared::heap`, marks heap ownership per Rust thread for
   `Shared::check_no_locks_held`.
+- `crates/interp/src/thread_runtime.rs` implements `Thread.start` and the runnable job;
+  [`crates/vm/src/thread_natives.rs`](../../crates/vm/src/thread_natives.rs) owns the
+  Thread and Object monitor natives.
 
 ## Flow
 
@@ -30,6 +33,12 @@ ownership coherent while it is stopped?
 6. `HeapGuard` and the tracked mutex/RwLock guards record their `SharedLock` on the current
    Rust thread and remove it on drop. `check_no_locks_held` reports only the current
    thread's guards.
+7. `Thread.start` registers a new `ThreadState`, spawns an OS thread and runs the stored
+   `Runnable` (or the Thread subclass's `run`) through the interpreter. `join` waits on
+   the join handle; `isAlive` reads the live set.
+8. `synchronized` uses a `Shared` monitor table: `monitor_enter` blocks while another
+   thread owns the object, and `wait` releases it and reacquires after `notify`. Each
+   `ThreadState` owns its `ThreadLocal` map and `Thread` object.
 
 ## Evidence
 
@@ -41,15 +50,27 @@ ownership coherent while it is stopped?
 - a duplicate thread id is rejected until it unregisters;
 - another thread holding the heap does not make the current thread's lock probe fail.
 
+`cargo test -p rava-interp --test threads` exits 0 with five tests:
+
+- parent and child `ThreadLocal` values stay isolated across `join`;
+- two threads increment a `synchronized` counter 40,000 times with no lost update;
+- `wait`/`notifyAll` wakes a blocked thread;
+- an interrupt flag stops a cooperative `yield` loop;
+- a child `currentThread` differs from the parent.
+
 ## Boundaries
 
-- M5.1 supplies the registry and cooperative parking seam; the real OS-thread execution,
-  Java `Thread` API, monitors and `ThreadLocal` are M5.2.
+- M5.1 supplies the registry and cooperative parking seam; M5.2 adds real OS-thread
+  execution, the basic Java `Thread` API, monitors and per-thread `ThreadLocal`.
 - Every `check_no_locks_held` lock is tracked per Rust thread; side tables outside
   `SharedLock` are not part of the probe.
 - A registered thread must poll `park_at_safepoint`; this is cooperative, not preemptive.
 - There is no collector yet. `registered_roots` publishes a snapshot; reachability and
   enqueueing are M5.5.
+- Timed `join`/`wait` ignore their timeout; sleep interruption is a typed VM error rather
+  than a catchable `InterruptedException`; daemon/priority/state/name/id and uncaught
+  handlers are minimal; `InheritableThreadLocal` does not copy a child value. Executors,
+  latches, blocking queues and stack traces are later slices.
 
 ## Owners
 

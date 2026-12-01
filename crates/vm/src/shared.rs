@@ -10,8 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::VmError;
@@ -162,6 +162,12 @@ pub struct SortedMapView {
     pub reverse_parent: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct MonitorOwner {
+    owner: u64,
+    count: usize,
+}
+
 pub struct Shared {
     classes: TrackedRwLock<ClassTable>,
     heap: Mutex<Heap>,
@@ -259,13 +265,29 @@ pub struct Shared {
     /// The referent of every `java.lang.ref.Reference` instance. There is no collector yet
     /// (M5), so a reference never clears on its own; `get`/`clear`/`enqueue` still work.
     references: Mutex<HashMap<ObjRef, ObjRef>>,
-    /// The one `java.lang.Thread` object `Thread.currentThread` returns.
-    main_thread: Mutex<Option<ObjRef>>,
     /// The live `ThreadState`s that a stop-the-world request must include.
     threads: Mutex<HashMap<u64, Arc<ThreadState>>>,
-    /// One value per `java.lang.ThreadLocal` object. There is one thread until M5, so the
-    /// map is the thread-local storage.
-    thread_locals: Mutex<HashMap<ObjRef, Value>>,
+    /// Monitors held by Java `synchronized` blocks, keyed by the locked object.
+    monitors: Mutex<HashMap<ObjRef, MonitorOwner>>,
+    monitor_signal: std::sync::Condvar,
+    /// Generation per object for `Object.wait`/`notify`.
+    monitor_wait_generations: Mutex<HashMap<ObjRef, u64>>,
+    monitor_wait_signal: std::sync::Condvar,
+    /// The `Runnable` supplied to a `java.lang.Thread` constructor.
+    thread_runnables: Mutex<HashMap<ObjRef, Value>>,
+    /// The join handle of a started `java.lang.Thread`.
+    thread_handles: Mutex<HashMap<ObjRef, std::thread::JoinHandle<()>>>,
+    /// The VM state behind each started `java.lang.Thread`.
+    thread_states: Mutex<HashMap<ObjRef, Arc<ThreadState>>>,
+    /// Whether a started `java.lang.Thread` is still running.
+    thread_alive: Mutex<HashSet<ObjRef>>,
+    /// Threads that have ever been started, so `start` cannot run twice.
+    thread_started: Mutex<HashSet<ObjRef>>,
+    /// The next id assigned to a real Java thread.
+    next_thread_id: AtomicU64,
+    /// A weak self-reference, attached by the runtime owner so a native can spawn a thread
+    /// that outlives the current Java call.
+    self_arc: OnceLock<Weak<Shared>>,
     /// One `java.lang.ClassLoader` object per [`LoaderId`]. The cache owns the objects,
     /// which are never freed while `Shared` lives and are reported as roots by
     /// [`Shared::roots`]. A user `ClassLoader` subclass instance is the object for the
@@ -622,9 +644,18 @@ impl Shared {
             beans: Mutex::new(crate::beans::BeanState::default()),
             parameters: Mutex::new(HashMap::new()),
             references: Mutex::new(HashMap::new()),
-            main_thread: Mutex::new(None),
             threads: Mutex::new(HashMap::new()),
-            thread_locals: Mutex::new(HashMap::new()),
+            monitors: Mutex::new(HashMap::new()),
+            monitor_signal: std::sync::Condvar::new(),
+            monitor_wait_generations: Mutex::new(HashMap::new()),
+            monitor_wait_signal: std::sync::Condvar::new(),
+            thread_runnables: Mutex::new(HashMap::new()),
+            thread_handles: Mutex::new(HashMap::new()),
+            thread_states: Mutex::new(HashMap::new()),
+            thread_alive: Mutex::new(HashSet::new()),
+            thread_started: Mutex::new(HashSet::new()),
+            next_thread_id: AtomicU64::new(2),
+            self_arc: OnceLock::new(),
             loader_objects: TrackedMutex::new(SharedLock::LoaderObjects, HashMap::new()),
             object_loaders: TrackedMutex::new(SharedLock::ObjectLoaders, HashMap::new()),
             accessible: Mutex::new(HashSet::new()),
@@ -2021,6 +2052,292 @@ impl Shared {
         ThreadState::new(id)
     }
 
+    /// Attach the runtime's `Arc<Shared>` so `Thread.start` can outlive the current call.
+    ///
+    /// The CLI and any test that starts a real Java thread must call this once after
+    /// creating the `Arc`. A stack-owned `Shared` cannot spawn a thread.
+    pub fn attach_self(&self, shared: &Arc<Shared>) {
+        let _ = self.self_arc.set(Arc::downgrade(shared));
+    }
+
+    /// The runtime's `Arc<Shared>`, when the owner attached it.
+    pub fn self_arc(&self) -> Option<Arc<Shared>> {
+        self.self_arc.get().and_then(Weak::upgrade)
+    }
+
+    /// The id to assign to the next real Java thread.
+    pub fn next_thread_id(&self) -> u64 {
+        self.next_thread_id.fetch_add(1, Ordering::SeqCst)
+    }
+
+    /// Record the `Runnable` supplied to a `Thread` constructor.
+    pub fn set_thread_runnable(&self, thread: ObjRef, runnable: Value) {
+        self.thread_runnables
+            .lock()
+            .expect("thread runnable lock poisoned")
+            .insert(thread, runnable);
+    }
+
+    /// The `Runnable` supplied to a `Thread` constructor, if any.
+    pub fn thread_runnable(&self, thread: ObjRef) -> Option<Value> {
+        self.thread_runnables
+            .lock()
+            .expect("thread runnable lock poisoned")
+            .get(&thread)
+            .copied()
+    }
+
+    /// Mark a `Thread` as started and running.
+    pub fn mark_thread_started(&self, thread: ObjRef) {
+        self.thread_started
+            .lock()
+            .expect("thread started lock poisoned")
+            .insert(thread);
+        self.thread_alive
+            .lock()
+            .expect("thread liveness lock poisoned")
+            .insert(thread);
+    }
+
+    /// Mark a `Thread` as finished.
+    pub fn mark_thread_finished(&self, thread: ObjRef) {
+        self.thread_alive
+            .lock()
+            .expect("thread liveness lock poisoned")
+            .remove(&thread);
+    }
+
+    /// Whether a `Thread` is currently running.
+    pub fn is_thread_alive(&self, thread: ObjRef) -> bool {
+        self.thread_alive
+            .lock()
+            .expect("thread liveness lock poisoned")
+            .contains(&thread)
+    }
+
+    /// Whether a `Thread` has ever been started.
+    pub fn is_thread_started(&self, thread: ObjRef) -> bool {
+        self.thread_started
+            .lock()
+            .expect("thread started lock poisoned")
+            .contains(&thread)
+    }
+
+    /// Install the join handle of a started `Thread`.
+    pub fn set_thread_handle(&self, thread: ObjRef, handle: std::thread::JoinHandle<()>) {
+        self.thread_handles
+            .lock()
+            .expect("thread handle lock poisoned")
+            .insert(thread, handle);
+    }
+
+    /// Associate a started `Thread` object with its VM state.
+    pub fn set_thread_state(&self, thread: ObjRef, state: Arc<ThreadState>) {
+        self.thread_states
+            .lock()
+            .expect("thread state lock poisoned")
+            .insert(thread, state);
+    }
+
+    /// The VM state behind a started `Thread`, if it is still running.
+    pub fn thread_state_for(&self, thread: ObjRef) -> Option<Arc<ThreadState>> {
+        self.thread_states
+            .lock()
+            .expect("thread state lock poisoned")
+            .get(&thread)
+            .cloned()
+    }
+
+    /// Forget a finished thread's VM state.
+    pub fn remove_thread_state(&self, thread: ObjRef) {
+        self.thread_states
+            .lock()
+            .expect("thread state lock poisoned")
+            .remove(&thread);
+    }
+
+    /// Join a started `Thread`, if its handle is still present.
+    pub fn join_thread(&self, thread: ObjRef) -> bool {
+        let handle = self
+            .thread_handles
+            .lock()
+            .expect("thread handle lock poisoned")
+            .remove(&thread);
+        if let Some(handle) = handle {
+            let _ = handle.join();
+            self.mark_thread_finished(thread);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Enter a Java monitor, blocking while another VM thread owns it.
+    pub fn monitor_enter(
+        &self,
+        owner: u64,
+        reference: ObjRef,
+    ) -> Result<(), crate::thread::MonitorError> {
+        if reference.is_null() {
+            return Err(crate::thread::MonitorError::Null);
+        }
+        let mut monitors = self.monitors.lock().expect("monitor table lock poisoned");
+        loop {
+            match monitors.get_mut(&reference) {
+                Some(entry) if entry.owner == owner => {
+                    entry.count += 1;
+                    return Ok(());
+                }
+                Some(_) => {
+                    monitors = self
+                        .monitor_signal
+                        .wait(monitors)
+                        .expect("monitor table lock poisoned");
+                }
+                None => {
+                    monitors.insert(reference, MonitorOwner { owner, count: 1 });
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// Exit a Java monitor owned by `owner`.
+    pub fn monitor_exit(
+        &self,
+        owner: u64,
+        reference: ObjRef,
+    ) -> Result<(), crate::thread::MonitorError> {
+        if reference.is_null() {
+            return Err(crate::thread::MonitorError::Null);
+        }
+        let mut monitors = self.monitors.lock().expect("monitor table lock poisoned");
+        let Some(entry) = monitors.get_mut(&reference) else {
+            return Err(crate::thread::MonitorError::NotOwned);
+        };
+        if entry.owner != owner {
+            return Err(crate::thread::MonitorError::NotOwned);
+        }
+        if entry.count > 1 {
+            entry.count -= 1;
+        } else {
+            monitors.remove(&reference);
+        }
+        drop(monitors);
+        self.monitor_signal.notify_all();
+        Ok(())
+    }
+
+    /// Release a monitor and wait for `Object.notify`/`notifyAll`.
+    pub fn monitor_wait(
+        &self,
+        owner: u64,
+        reference: ObjRef,
+    ) -> Result<(), crate::thread::MonitorError> {
+        if reference.is_null() {
+            return Err(crate::thread::MonitorError::Null);
+        }
+        let mut monitors = self.monitors.lock().expect("monitor table lock poisoned");
+        let Some(entry) = monitors.get(&reference) else {
+            return Err(crate::thread::MonitorError::NotOwned);
+        };
+        if entry.owner != owner {
+            return Err(crate::thread::MonitorError::NotOwned);
+        }
+        let saved = entry.count;
+        let generation = {
+            let mut generations = self
+                .monitor_wait_generations
+                .lock()
+                .expect("monitor wait lock poisoned");
+            *generations.entry(reference).or_insert(0)
+        };
+        monitors.remove(&reference);
+        drop(monitors);
+        self.monitor_signal.notify_all();
+
+        let mut generations = self
+            .monitor_wait_generations
+            .lock()
+            .expect("monitor wait lock poisoned");
+        while generations.get(&reference).copied().unwrap_or(0) == generation {
+            generations = self
+                .monitor_wait_signal
+                .wait(generations)
+                .expect("monitor wait lock poisoned");
+        }
+        drop(generations);
+
+        let mut monitors = self.monitors.lock().expect("monitor table lock poisoned");
+        loop {
+            match monitors.get_mut(&reference) {
+                Some(entry) if entry.owner == owner => {
+                    entry.count += saved;
+                    return Ok(());
+                }
+                Some(_) => {
+                    monitors = self
+                        .monitor_signal
+                        .wait(monitors)
+                        .expect("monitor table lock poisoned");
+                }
+                None => {
+                    monitors.insert(
+                        reference,
+                        MonitorOwner {
+                            owner,
+                            count: saved,
+                        },
+                    );
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// Notify one or all waiters on a monitor owned by `owner`.
+    pub fn monitor_notify(
+        &self,
+        owner: u64,
+        reference: ObjRef,
+        all: bool,
+    ) -> Result<(), crate::thread::MonitorError> {
+        if reference.is_null() {
+            return Err(crate::thread::MonitorError::Null);
+        }
+        let monitors = self.monitors.lock().expect("monitor table lock poisoned");
+        let Some(entry) = monitors.get(&reference) else {
+            return Err(crate::thread::MonitorError::NotOwned);
+        };
+        if entry.owner != owner {
+            return Err(crate::thread::MonitorError::NotOwned);
+        }
+        {
+            let mut generations = self
+                .monitor_wait_generations
+                .lock()
+                .expect("monitor wait lock poisoned");
+            *generations.entry(reference).or_insert(0) += 1;
+        }
+        drop(monitors);
+        if all {
+            self.monitor_wait_signal.notify_all();
+        } else {
+            self.monitor_wait_signal.notify_one();
+        }
+        Ok(())
+    }
+
+    /// The objects whose monitors a running Java thread holds.
+    pub fn monitor_roots(&self) -> Vec<ObjRef> {
+        self.monitors
+            .lock()
+            .expect("monitor table lock poisoned")
+            .keys()
+            .copied()
+            .collect()
+    }
+
     /// Register a thread for safepoint coordination.
     ///
     /// The id must be unique for the lifetime of the registry entry. A caller that already
@@ -2437,17 +2754,43 @@ impl Shared {
                     roots.push(*reference);
                 }
             }
-            if let Some(reference) = self.main_thread() {
-                if seen.insert(reference) {
-                    roots.push(reference);
+            let runnables = self
+                .thread_runnables
+                .lock()
+                .expect("thread runnable lock poisoned");
+            for value in runnables.values() {
+                push_container_root(&mut roots, &mut seen, *value);
+            }
+            for (thread, state) in self
+                .thread_states
+                .lock()
+                .expect("thread state lock poisoned")
+                .iter()
+            {
+                if !thread.is_null() && seen.insert(*thread) {
+                    roots.push(*thread);
+                }
+                for reference in state.thread_local_roots() {
+                    if seen.insert(reference) {
+                        roots.push(reference);
+                    }
                 }
             }
-            let thread_locals = self
-                .thread_locals
+            for reference in self
+                .thread_alive
                 .lock()
-                .expect("thread-local lock poisoned");
-            for value in thread_locals.values() {
-                push_container_root(&mut roots, &mut seen, *value);
+                .expect("thread liveness lock poisoned")
+                .iter()
+                .chain(
+                    self.thread_handles
+                        .lock()
+                        .expect("thread handle lock poisoned")
+                        .keys(),
+                )
+            {
+                if !reference.is_null() && seen.insert(*reference) {
+                    roots.push(*reference);
+                }
             }
             let references = self.references.lock().expect("reference lock poisoned");
             for referent in references.values() {
@@ -2582,10 +2925,16 @@ impl Shared {
                 .frame_roots()
                 .into_iter()
                 .chain(thread.monitor_roots())
+                .chain(thread.thread_local_roots())
             {
                 if seen.insert(reference) {
                     roots.push(reference);
                 }
+            }
+        }
+        for reference in self.monitor_roots() {
+            if !reference.is_null() && seen.insert(reference) {
+                roots.push(reference);
             }
         }
         roots
@@ -3150,47 +3499,6 @@ impl Shared {
             .expect("object-to-loader map lock poisoned")
             .insert(receiver, loader);
         Ok(loader)
-    }
-
-    /// The value stored in a `ThreadLocal`, if it was set.
-    pub fn thread_local(&self, reference: ObjRef) -> Option<Value> {
-        self.thread_locals
-            .lock()
-            .expect("thread-local lock poisoned")
-            .get(&reference)
-            .copied()
-    }
-
-    /// Store a value in a `ThreadLocal`.
-    pub fn set_thread_local(&self, reference: ObjRef, value: Value) {
-        self.thread_locals
-            .lock()
-            .expect("thread-local lock poisoned")
-            .insert(reference, value);
-    }
-
-    /// Remove a `ThreadLocal`'s value.
-    pub fn remove_thread_local(&self, reference: ObjRef) {
-        self.thread_locals
-            .lock()
-            .expect("thread-local lock poisoned")
-            .remove(&reference);
-    }
-
-    /// The cached object `Thread.currentThread` returns, if one has been created.
-    pub fn main_thread(&self) -> Option<ObjRef> {
-        *self
-            .main_thread
-            .lock()
-            .expect("thread-object lock poisoned")
-    }
-
-    /// Cache the object `Thread.currentThread` returns.
-    pub fn set_main_thread(&self, reference: ObjRef) {
-        *self
-            .main_thread
-            .lock()
-            .expect("thread-object lock poisoned") = Some(reference);
     }
 
     /// Record a reference object's referent.

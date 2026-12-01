@@ -83,7 +83,8 @@ pub(crate) fn execute_with(
     options: &Options,
     classpath: Arc<dyn ClassSource>,
 ) -> Result<(), String> {
-    let shared = Shared::with_library_dir(&options.stdlib);
+    let shared = Arc::new(Shared::with_library_dir(&options.stdlib));
+    shared.attach_self(&shared);
     // Write output through as it happens: a program that hangs or is killed otherwise
     // loses everything printed before the runner's final flush.
     shared.set_output_streaming(true);
