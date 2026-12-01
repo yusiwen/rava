@@ -76,6 +76,7 @@ gate review sections, not per slice.
 | [`M2-3-spring-context.md`](M2-3-spring-context.md) | M2.23–M2.30 | 2026-11-24 |
 | [`M3.md`](M3.md) | M3.1–M3.7, plus the post-M3 issues | 2026-11-25 |
 | [`M4.md`](M4.md) | M4.1–M4.5 | 2026-11-26 |
+| [`M5.md`](M5.md) | M5.1–M5.8 (in progress) | — |
 
 M2 is split three ways because one file would be ~122 KB. Cite a slice by id, not by
 anchor: the heading text is the search key, and anchors derived from em dashes are not

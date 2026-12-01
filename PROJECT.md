@@ -7,9 +7,9 @@
 > lives in `docs/slices/`, milestone history in `docs/notes/`, mechanism in
 > `docs/explanation/`. `bash scripts/doc-check.sh .` holds this file to 200 lines.
 
-**Now:** M0–M4 done; M5 is sliced (M5.1–M5.8, M5.1 next); M4.6 is an independent
-collection slice · **Last gates:** C2 and the M4 non-web Boot application are green
-(2026-11-26) · **Open decisions:** none
+**Now:** M0–M4 and M5.1 done; M5.2 next; M4.6 is an independent collection slice ·
+**Last gates:** C2 and the M4 non-web Boot application are green (2026-11-26) ·
+**Open decisions:** none
 
 ## Phase status
 
@@ -104,7 +104,7 @@ process, if wanted, becomes its own phase.
 | M4.3 | Executable-jar launch: manifest parsing, `Main-Class`, `Class-Path` and `rava -jar` | R8 | `cargo test -p rava-cli --test jar_launch` exits 0 | done |
 | M4.4 | Boot nested-jar layout: `BOOT-INF/classes`, `BOOT-INF/lib/*.jar`, nested `jar:` URLs and launcher classpath | R8 | `cargo test -p rava-cli --test nested_jars` exits 0 | done |
 | M4.5 | Non-web Boot gate: real `SpringApplication`, `WebApplicationType.NONE` | R5, R8 | `RAVA_BOOT_ACCEPTANCE=1 cargo test -p rava-cli --test boot_nonweb` exits 0 | done |
-| M5.1 | Concurrent VM foundation: split shared-state locks, thread registry and safepoint stop-the-world | R6 | `cargo test -p rava-vm --test concurrent_foundation` exits 0 | todo |
+| M5.1 | Concurrent VM foundation: thread registry, safepoint stop-the-world and the concurrent Shared access seam | R6 | `cargo test -p rava-vm --test concurrent_foundation` exits 0 | done |
 | M5.2 | Real OS threads: Thread lifecycle, monitors, `wait`/`notify`, interrupt and `ThreadLocal` | R6 | `cargo test -p rava-interp --test threads` exits 0 | todo |
 | M5.3 | Java memory model: volatile/final visibility, atomics, fences and happens-before | R6 | `cargo test -p rava-interp --test memory_model` exits 0 | todo |
 | M5.4 | `java.util.concurrent`: executors, futures, queues, latches, locks and concurrent collections | R6 | `cargo test -p rava-interp --test concurrency` exits 0 | todo |
@@ -130,6 +130,7 @@ M4.6 tracks [#113](https://github.com/yusiwen/rava/issues/113).
   [M2.23–M2.30](docs/slices/M2-3-spring-context.md)
 - M3 — [`docs/slices/M3.md`](docs/slices/M3.md)
 - M4 — [`docs/slices/M4.md`](docs/slices/M4.md)
+- M5 — [`docs/slices/M5.md`](docs/slices/M5.md)
 
 ## Decision log
 
@@ -153,8 +154,8 @@ M4.6 tracks [#113](https://github.com/yusiwen/rava/issues/113).
 > Current state only, never history. History lives in `docs/slices/` and `docs/notes/`.
 > Keep this under 20 lines and update it in place instead of appending to it.
 
-**Now:** M0–M4 are done; M5 is sliced as M5.1–M5.8, with M5.1 next. M4.6 (#113) is an
-independent collection-compatibility slice; it does not gate M5. Nothing is in progress.
+**Now:** M0–M4 and M5.1 are done; M5.2 is next. M4.6 (#113) is an independent
+collection-compatibility slice; it does not gate M5. Nothing is in progress.
 
 **Serialization:** [#101](https://github.com/yusiwen/rava/issues/101) (serializable lambdas)
 needs JDK object streams; no M5–M7 gate depends on it, so it stays a separate later target

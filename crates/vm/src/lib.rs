@@ -76,7 +76,7 @@ pub use memory::{MemoryError, MemoryRegion};
 pub use metadata::dump_class;
 pub use rava_classfile::{ClassMetadata, ElementValue};
 pub use services::{ServiceIteratorState, ServiceLoaderState, ServiceState};
-pub use shared::{LockHeld, NativeFn, NativeKey, Shared, SharedLock};
+pub use shared::{HeapGuard, LockHeld, NativeFn, NativeKey, SafepointGuard, Shared, SharedLock};
 pub use source::{ClassPathSource, ClassSource, DirectorySource, JarSource};
 pub use thread::{FrameRootsGuard, MonitorError, ThreadState};
 pub use value::Value;
