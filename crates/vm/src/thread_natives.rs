@@ -32,6 +32,8 @@ const THREAD_CLASS: &str = "java/lang/Thread";
 const THREAD_STATE_CLASS: &str = "java/lang/Thread$State";
 const THREAD_LOCAL_CLASS: &str = "java/lang/ThreadLocal";
 const INHERITABLE_THREAD_LOCAL_CLASS: &str = "java/lang/InheritableThreadLocal";
+const DEFAULT_HANDLER_DESCRIPTOR: &str = "()Ljava/lang/Thread$UncaughtExceptionHandler;";
+const SET_HANDLER_DESCRIPTOR: &str = "(Ljava/lang/Thread$UncaughtExceptionHandler;)V";
 
 const THREAD_STATES: [&str; 6] = [
     "NEW",
@@ -103,6 +105,30 @@ pub fn register_natives(shared: &Shared) {
         "getState",
         "()Ljava/lang/Thread$State;",
         thread_get_state,
+    );
+    shared.register_native(
+        THREAD_CLASS,
+        "setDefaultUncaughtExceptionHandler",
+        SET_HANDLER_DESCRIPTOR,
+        thread_set_default_uncaught_handler,
+    );
+    shared.register_native(
+        THREAD_CLASS,
+        "getDefaultUncaughtExceptionHandler",
+        DEFAULT_HANDLER_DESCRIPTOR,
+        thread_get_default_uncaught_handler,
+    );
+    shared.register_native(
+        THREAD_CLASS,
+        "setUncaughtExceptionHandler",
+        SET_HANDLER_DESCRIPTOR,
+        thread_set_uncaught_handler,
+    );
+    shared.register_native(
+        THREAD_CLASS,
+        "getUncaughtExceptionHandler",
+        DEFAULT_HANDLER_DESCRIPTOR,
+        thread_get_uncaught_handler,
     );
     shared.register_native(THREAD_CLASS, "getId", "()J", thread_get_id);
     shared.register_native(THREAD_CLASS, "isDaemon", "()Z", thread_is_daemon);
@@ -413,6 +439,68 @@ fn thread_state_constant(shared: &Shared, name: &str) -> Result<Value, VmError> 
         .copied()
         .ok_or_else(|| VmError::Native(format!("Thread.State.{name} is not installed")))?;
     Ok(value)
+}
+
+/// The handler an argument list carries: `None` for the null that clears it.
+fn handler_argument(args: &[Value]) -> Result<Option<ObjRef>, VmError> {
+    match args.first().copied() {
+        Some(Value::Ref(reference)) => Ok(if reference.is_null() {
+            None
+        } else {
+            Some(reference)
+        }),
+        _ => Err(VmError::Native(
+            "Thread expects a Thread$UncaughtExceptionHandler argument".to_owned(),
+        )),
+    }
+}
+
+fn thread_set_default_uncaught_handler(
+    shared: &Shared,
+    _thread: &ThreadState,
+    _loader: LoaderId,
+    _receiver: ObjRef,
+    args: &[Value],
+) -> Result<Option<Value>, VmError> {
+    shared.set_default_uncaught_handler(handler_argument(args)?);
+    Ok(None)
+}
+
+fn thread_get_default_uncaught_handler(
+    shared: &Shared,
+    _thread: &ThreadState,
+    _loader: LoaderId,
+    _receiver: ObjRef,
+    _args: &[Value],
+) -> Result<Option<Value>, VmError> {
+    Ok(Some(Value::Ref(
+        shared.default_uncaught_handler().unwrap_or(ObjRef::NULL),
+    )))
+}
+
+fn thread_set_uncaught_handler(
+    shared: &Shared,
+    _thread: &ThreadState,
+    _loader: LoaderId,
+    receiver: ObjRef,
+    args: &[Value],
+) -> Result<Option<Value>, VmError> {
+    shared.set_thread_uncaught_handler(receiver, handler_argument(args)?);
+    Ok(None)
+}
+
+fn thread_get_uncaught_handler(
+    shared: &Shared,
+    _thread: &ThreadState,
+    _loader: LoaderId,
+    receiver: ObjRef,
+    _args: &[Value],
+) -> Result<Option<Value>, VmError> {
+    Ok(Some(Value::Ref(
+        shared
+            .thread_uncaught_handler(receiver)
+            .unwrap_or(ObjRef::NULL),
+    )))
 }
 
 fn thread_get_id(

@@ -203,11 +203,15 @@ impl ThreadLifecycle {
 
 /// The identity and lifecycle of one `java.lang.Thread` object.
 ///
-/// The values are Rust text and numbers, so the table owns no Java reference. A `Thread`
-/// constructor (or `currentThread` for main) creates the entry, and it stays in the
-/// table after termination: `getId`, `getName`, `getPriority` and `getState` keep
+/// A `Thread` constructor (or `currentThread` for main) creates the entry, and it stays
+/// in the table after termination: `getId`, `getName`, `getPriority` and `getState` keep
 /// answering, exactly as the JDK does. The id is claimed at construction, so a thread
 /// that never starts still owns one.
+///
+/// The name, daemon flag, priority and lifecycle are Rust values, but the uncaught
+/// handler and the inheritable-thread-local snapshot are Java references. The snapshot
+/// is taken by the constructor and applied by `Thread.start`, so the table is a root
+/// source: [`Shared::roots`] reports both.
 #[derive(Debug, Clone)]
 pub struct ThreadMetadata {
     id: u64,
@@ -215,6 +219,8 @@ pub struct ThreadMetadata {
     daemon: bool,
     priority: i32,
     state: ThreadLifecycle,
+    uncaught_handler: Option<ObjRef>,
+    inherited_thread_locals: Vec<(ObjRef, Value)>,
 }
 
 impl ThreadMetadata {
@@ -236,6 +242,15 @@ impl ThreadMetadata {
 
     pub fn state(&self) -> ThreadLifecycle {
         self.state
+    }
+
+    pub fn uncaught_handler(&self) -> Option<ObjRef> {
+        self.uncaught_handler
+    }
+
+    /// The `(key, value)` pairs a constructor snapshotted for the new child.
+    pub fn inherited_thread_locals(&self) -> &[(ObjRef, Value)] {
+        &self.inherited_thread_locals
     }
 }
 
@@ -357,9 +372,12 @@ pub struct Shared {
     /// Threads that have ever been started, so `start` cannot run twice.
     thread_started: Mutex<HashSet<ObjRef>>,
     /// The identity and lifecycle of every `java.lang.Thread` object. The table outlives
-    /// termination, so `getId`/`getName`/`getState` stay stable. It holds Rust values
-    /// only, and is not a root source.
+    /// termination, so `getId`/`getName`/`getState` stay stable. It also owns the
+    /// per-thread uncaught handler and the inheritable-thread-local snapshot, so
+    /// [`Shared::roots`] reports those Java references.
     thread_metadata: Mutex<HashMap<ObjRef, ThreadMetadata>>,
+    /// The `Thread.defaultUncaughtExceptionHandler`, shared by every thread.
+    default_uncaught_handler: Mutex<Option<ObjRef>>,
     /// The next id assigned to a real Java thread.
     next_thread_id: AtomicU64,
     /// A weak self-reference, attached by the runtime owner so a native can spawn a thread
@@ -733,6 +751,7 @@ impl Shared {
             thread_alive: Mutex::new(HashSet::new()),
             thread_started: Mutex::new(HashSet::new()),
             thread_metadata: Mutex::new(HashMap::new()),
+            default_uncaught_handler: Mutex::new(None),
             next_thread_id: AtomicU64::new(2),
             self_arc: OnceLock::new(),
             loader_objects: TrackedMutex::new(SharedLock::LoaderObjects, HashMap::new()),
@@ -2170,6 +2189,8 @@ impl Shared {
             daemon: false,
             priority: 5,
             state: ThreadLifecycle::New,
+            uncaught_handler: None,
+            inherited_thread_locals: Vec::new(),
         };
         metadata.insert(thread, entry.clone());
         entry
@@ -2195,6 +2216,8 @@ impl Shared {
                     daemon: false,
                     priority: 5,
                     state: ThreadLifecycle::Runnable,
+                    uncaught_handler: None,
+                    inherited_thread_locals: Vec::new(),
                 })
                 .clone()
         };
@@ -2260,6 +2283,58 @@ impl Shared {
             .get_mut(&thread)
         {
             entry.state = state;
+        }
+    }
+
+    /// Record a thread's own uncaught-exception handler. `None` clears it.
+    ///
+    /// A `Thread` constructor always creates the metadata record first, so this leaves
+    /// an object the VM did not construct untouched, like the other metadata setters.
+    pub fn set_thread_uncaught_handler(&self, thread: ObjRef, handler: Option<ObjRef>) {
+        if let Some(entry) = self
+            .thread_metadata
+            .lock()
+            .expect("thread metadata lock poisoned")
+            .get_mut(&thread)
+        {
+            entry.uncaught_handler = handler;
+        }
+    }
+
+    /// A thread's own uncaught-exception handler, or `None` when it has none.
+    pub fn thread_uncaught_handler(&self, thread: ObjRef) -> Option<ObjRef> {
+        self.thread_metadata
+            .lock()
+            .expect("thread metadata lock poisoned")
+            .get(&thread)
+            .and_then(ThreadMetadata::uncaught_handler)
+    }
+
+    /// Install the process-wide default uncaught-exception handler. `None` clears it.
+    pub fn set_default_uncaught_handler(&self, handler: Option<ObjRef>) {
+        *self
+            .default_uncaught_handler
+            .lock()
+            .expect("default uncaught handler lock poisoned") = handler;
+    }
+
+    /// The process-wide default uncaught-exception handler, if one is installed.
+    pub fn default_uncaught_handler(&self) -> Option<ObjRef> {
+        *self
+            .default_uncaught_handler
+            .lock()
+            .expect("default uncaught handler lock poisoned")
+    }
+
+    /// Record the inheritable-thread-local snapshot a constructor took from its parent.
+    pub fn set_thread_inherited_locals(&self, thread: ObjRef, entries: Vec<(ObjRef, Value)>) {
+        if let Some(entry) = self
+            .thread_metadata
+            .lock()
+            .expect("thread metadata lock poisoned")
+            .get_mut(&thread)
+        {
+            entry.inherited_thread_locals = entries;
         }
     }
 
@@ -3063,6 +3138,29 @@ impl Shared {
                     }
                 }
             }
+            // A thread's own uncaught handler and the inheritable-thread-local snapshot
+            // its constructor took are Java references the metadata table owns.
+            for entry in self
+                .thread_metadata
+                .lock()
+                .expect("thread metadata lock poisoned")
+                .values()
+            {
+                let handler = entry.uncaught_handler();
+                let inherited = entry.inherited_thread_locals();
+                let references = handler
+                    .into_iter()
+                    .chain(inherited.iter().map(|(key, _)| *key))
+                    .chain(inherited.iter().filter_map(|(_, value)| match value {
+                        Value::Ref(reference) => Some(*reference),
+                        _ => None,
+                    }));
+                for reference in references {
+                    if !reference.is_null() && seen.insert(reference) {
+                        roots.push(reference);
+                    }
+                }
+            }
             for reference in self
                 .thread_alive
                 .lock()
@@ -3186,6 +3284,19 @@ impl Shared {
                         roots.push(sink.destination);
                     }
                     _ => {}
+                }
+            }
+        }
+
+        {
+            // The default uncaught handler is process-wide and outlives every thread.
+            let default_handler = *self
+                .default_uncaught_handler
+                .lock()
+                .expect("default uncaught handler lock poisoned");
+            if let Some(reference) = default_handler {
+                if !reference.is_null() && seen.insert(reference) {
+                    roots.push(reference);
                 }
             }
         }
