@@ -5,8 +5,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 
 /**
- * The M5 boundary probes: the single-threaded VM, its executor/latch/queue limits and its
- * empty Java stack traces.
+ * The remaining M5 boundary probes: the executor/latch/queue limits and the empty Java
+ * stack traces.
  *
  * <p>Each blocking method sets {@link #caught} to false and then attempts the operation
  * inside a {@code catch (Throwable)}. The VM reports a would-block operation as a
@@ -19,25 +19,9 @@ import java.util.concurrent.LinkedBlockingQueue;
  */
 public final class M5Probe {
 
-    private static volatile boolean ran;
     private static boolean caught;
 
     private M5Probe() {
-    }
-
-    /** `Thread.start` does not run the task: the flag stays false and `join` returns. */
-    public static boolean threadStartRan() throws InterruptedException {
-        ran = false;
-        Thread thread = new Thread(() -> ran = true);
-        thread.start();
-        thread.join();
-        return ran;
-    }
-
-    /** `Thread.isAlive()` is always true on the single-threaded VM. */
-    public static boolean threadIsAlive() {
-        return new Thread(() -> {
-        }).isAlive();
     }
 
     /** `CountDownLatch.getCount()` is a non-blocking query and must return the count. */
