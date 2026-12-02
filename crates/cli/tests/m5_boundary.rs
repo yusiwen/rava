@@ -1,10 +1,10 @@
-//! The M4.5/M5 boundary, pinned by ordinary Java rather than by code review.
+//! The remaining M5 boundary, pinned by ordinary Java rather than by code review.
 //!
 //! `tests/fixtures/m5/` is a committed `javac --release 17` fixture (`demo.M5Probe`,
-//! rebuild recipe in its README). It exercises the declared single-threaded boundary from
-//! `docs/explanation/class-loading-and-libraries.md` §5e: `Thread.start` runs no work,
-//! latch/queue operations fail only when they would block, executor factories need a
-//! worker, and Java stack traces and `StackWalker` see no frames.
+//! rebuild recipe in its README). It exercises the boundary that remains after M5.2 from
+//! `docs/explanation/class-loading-and-libraries.md` §5e: latch/queue operations fail
+//! only when they would block, executor factories need a worker, and Java stack traces
+//! and `StackWalker` see no frames.
 //!
 //! The blocking methods catch `Throwable`. The VM reports a would-block operation as a
 //! `VmError`, so the catch body never runs; each test asserts both halves: the operation
