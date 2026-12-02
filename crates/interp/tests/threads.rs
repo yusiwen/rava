@@ -103,6 +103,15 @@ fn an_interrupt_flag_stops_a_cooperative_thread() {
 }
 
 #[test]
+fn an_interrupt_wakes_a_sleeping_thread_with_a_catchable_exception() {
+    let fixture = fixture();
+    assert_eq!(
+        string_value(&fixture, "sleepInterrupt"),
+        "caught:false:fast"
+    );
+}
+
+#[test]
 fn current_thread_differs_on_a_child_thread() {
     let fixture = fixture();
     assert_eq!(string_value(&fixture, "currentThread"), "different");
