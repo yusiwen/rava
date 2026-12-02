@@ -365,7 +365,9 @@ fn thread_sleep(
     if millis == 0 && nanos == 0 {
         std::thread::yield_now();
     } else {
-        std::thread::sleep(std::time::Duration::new(millis, nanos.min(999_999_999)));
+        let duration = std::time::Duration::from_millis(millis)
+            .saturating_add(std::time::Duration::from_nanos(u64::from(nanos)));
+        std::thread::sleep(duration);
     }
     if thread.take_interrupted() {
         return Err(VmError::Native("InterruptedException".to_owned()));

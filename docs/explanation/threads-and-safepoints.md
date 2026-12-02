@@ -50,12 +50,13 @@ synchronize, and where do thread-local values live?
 - a duplicate thread id is rejected until it unregisters;
 - another thread holding the heap does not make the current thread's lock probe fail.
 
-`cargo test -p rava-interp --test threads` exits 0 with five tests:
+`cargo test -p rava-interp --test threads` exits 0 with six tests:
 
 - parent and child `ThreadLocal` values stay isolated across `join`;
 - two threads increment a `synchronized` counter 40,000 times with no lost update;
 - `wait`/`notifyAll` wakes a blocked thread;
 - an interrupt flag stops a cooperative `yield` loop;
+- `Thread.sleep(5)` completes in milliseconds, not seconds;
 - a child `currentThread` differs from the parent.
 
 ## Boundaries
@@ -68,9 +69,12 @@ synchronize, and where do thread-local values live?
 - There is no collector yet. `registered_roots` publishes a snapshot; reachability and
   enqueueing are M5.5.
 - Timed `join`/`wait` ignore their timeout; sleep interruption is a typed VM error rather
-  than a catchable `InterruptedException`; daemon/priority/state/name/id and uncaught
-  handlers are minimal; `InheritableThreadLocal` does not copy a child value. Executors,
-  latches, blocking queues and stack traces are later slices.
+  than a catchable `InterruptedException`.
+- `setDaemon`/`setDefaultUncaughtExceptionHandler` abort for missing natives; `getState` is
+  always `RUNNABLE`, `getName` is always `"main"`, `getId` is not stable after termination,
+  priority is fixed, and the Java uncaught handler is not invoked.
+- `InheritableThreadLocal` does not copy a child value. Executors, latches, blocking queues
+  and stack traces are later slices.
 
 ## Owners
 
