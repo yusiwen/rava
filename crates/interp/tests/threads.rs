@@ -135,7 +135,7 @@ fn timed_join_returns_while_a_slow_child_is_alive() {
     assert_eq!(alive, "true", "join(20) waited for the child to finish");
     assert_eq!(
         after, "false",
-        "the indefinite join did not finish the child"
+        "the indefinite join(0) did not finish the child"
     );
 }
 

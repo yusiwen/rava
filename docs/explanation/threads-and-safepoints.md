@@ -70,8 +70,8 @@ synchronize, and where do thread-local values live?
 - parent and child `ThreadLocal` values stay isolated across `join`;
 - two threads increment a `synchronized` counter 40,000 times with no lost update;
 - `wait`/`notifyAll` wakes a blocked thread;
-- `join(20)` against a 300 ms child returns in about 20 ms with `isAlive()` true, and
-  `join(long,int)` behaves the same with the nanosecond part;
+- `join(20)` against a 300 ms child returns in about 20 ms with `isAlive()` true, then
+  `join(0)` completes it; `join(long,int)` plus a no-arg `join` behaves the same;
 - `wait(20)` without a notify returns in about 20 ms, and `wait(0)` still blocks until a
   later notify;
 - an interrupt flag stops a cooperative `yield` loop;

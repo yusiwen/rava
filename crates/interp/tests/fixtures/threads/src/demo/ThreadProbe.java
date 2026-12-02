@@ -132,7 +132,7 @@ public class ThreadProbe {
         child.join(20);
         long elapsed = System.currentTimeMillis() - start;
         boolean alive = child.isAlive();
-        child.join();
+        child.join(0);
         return elapsed + ":" + alive + ":" + child.isAlive();
     }
 
