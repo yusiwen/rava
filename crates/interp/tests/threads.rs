@@ -243,3 +243,54 @@ fn every_public_constructor_records_its_arguments() {
         "NEW:NEW:runnable:named:NEW:group-named:group-runnable"
     );
 }
+
+#[test]
+fn a_java_default_handler_receives_the_dying_thread_and_throwable() {
+    let fixture = fixture();
+    assert_eq!(
+        string_value(&fixture, "defaultUncaughtHandler"),
+        "1:boom:boom-worker:true"
+    );
+}
+
+#[test]
+fn an_instance_handler_runs_instead_of_the_default_handler() {
+    let fixture = fixture();
+    assert_eq!(
+        string_value(&fixture, "instanceHandlerPrecedence"),
+        "1:0:true"
+    );
+}
+
+#[test]
+fn a_named_handler_class_receives_the_throwable() {
+    let fixture = fixture();
+    assert_eq!(string_value(&fixture, "objectHandler"), "1:object-boom");
+}
+
+#[test]
+fn uncaught_handlers_get_set_and_clear() {
+    let fixture = fixture();
+    assert_eq!(
+        string_value(&fixture, "handlerGetSetClear"),
+        "true:true:true:true:true:true:true"
+    );
+}
+
+#[test]
+fn an_inheritable_thread_local_is_snapshotted_at_construction() {
+    let fixture = fixture();
+    assert_eq!(
+        string_value(&fixture, "inheritedValue"),
+        "initial:true:changed"
+    );
+}
+
+#[test]
+fn a_child_value_override_transforms_the_inherited_value() {
+    let fixture = fixture();
+    assert_eq!(
+        string_value(&fixture, "childValueOverride"),
+        "child-base:late"
+    );
+}

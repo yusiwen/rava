@@ -325,4 +325,136 @@ public class ThreadProbe {
                 + groupRunnable.getState().toString() + ":" + groupNamed.getName() + ":"
                 + groupRunnableNamed.getName();
     }
+
+    static int defaultHandlerRuns;
+    static String defaultHandlerMessage;
+    static String defaultHandlerThread;
+
+    public static String defaultUncaughtHandler() throws Exception {
+        defaultHandlerRuns = 0;
+        defaultHandlerMessage = null;
+        defaultHandlerThread = null;
+        Thread.UncaughtExceptionHandler handler = (thread, error) -> {
+            defaultHandlerRuns++;
+            defaultHandlerMessage = error.getMessage();
+            defaultHandlerThread = thread.getName();
+        };
+        Thread.setDefaultUncaughtExceptionHandler(handler);
+        try {
+            Thread child = new Thread(() -> {
+                throw new RuntimeException("boom");
+            }, "boom-worker");
+            child.start();
+            child.join();
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(null);
+        }
+        return defaultHandlerRuns + ":" + defaultHandlerMessage + ":" + defaultHandlerThread
+                + ":" + (Thread.getDefaultUncaughtExceptionHandler() == null);
+    }
+
+    static int instanceHandlerRuns;
+    static int defaultHandlerRunsDuringInstance;
+    static boolean instanceSawMessage;
+
+    public static String instanceHandlerPrecedence() throws Exception {
+        instanceHandlerRuns = 0;
+        defaultHandlerRunsDuringInstance = 0;
+        instanceSawMessage = false;
+        Thread.setDefaultUncaughtExceptionHandler(
+                (thread, error) -> defaultHandlerRunsDuringInstance++);
+        try {
+            Thread child = new Thread(() -> {
+                throw new RuntimeException("instance-boom");
+            });
+            child.setUncaughtExceptionHandler((thread, error) -> {
+                instanceHandlerRuns++;
+                instanceSawMessage = "instance-boom".equals(error.getMessage());
+            });
+            child.start();
+            child.join();
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(null);
+        }
+        return instanceHandlerRuns + ":" + defaultHandlerRunsDuringInstance + ":"
+                + instanceSawMessage;
+    }
+
+    public static String handlerGetSetClear() {
+        Thread main = Thread.currentThread();
+        Thread.UncaughtExceptionHandler first = (thread, error) -> { };
+        Thread.UncaughtExceptionHandler second = (thread, error) -> { };
+        boolean absent = main.getUncaughtExceptionHandler() == null;
+        main.setUncaughtExceptionHandler(first);
+        boolean set = main.getUncaughtExceptionHandler() == first;
+        main.setUncaughtExceptionHandler(second);
+        boolean replaced = main.getUncaughtExceptionHandler() == second;
+        main.setUncaughtExceptionHandler(null);
+        boolean cleared = main.getUncaughtExceptionHandler() == null;
+        boolean defaultAbsent = Thread.getDefaultUncaughtExceptionHandler() == null;
+        Thread.setDefaultUncaughtExceptionHandler(first);
+        boolean defaultSet = Thread.getDefaultUncaughtExceptionHandler() == first;
+        Thread.setDefaultUncaughtExceptionHandler(null);
+        boolean defaultCleared = Thread.getDefaultUncaughtExceptionHandler() == null;
+        return absent + ":" + set + ":" + replaced + ":" + cleared + ":" + defaultAbsent
+                + ":" + defaultSet + ":" + defaultCleared;
+    }
+
+    static class RecordingHandler implements Thread.UncaughtExceptionHandler {
+        int runs;
+        String message;
+
+        @Override
+        public void uncaughtException(Thread thread, Throwable error) {
+            runs++;
+            message = error.getMessage();
+        }
+    }
+
+    public static String objectHandler() throws Exception {
+        RecordingHandler handler = new RecordingHandler();
+        Thread child = new Thread(() -> {
+            throw new RuntimeException("object-boom");
+        }, "object-worker");
+        child.setUncaughtExceptionHandler(handler);
+        child.start();
+        child.join();
+        return handler.runs + ":" + handler.message;
+    }
+
+    static final InheritableThreadLocal<String> ITL = new InheritableThreadLocal<>();
+    static final ThreadLocal<String> PLAIN = new ThreadLocal<>();
+
+    public static String inheritedValue() throws Exception {
+        ITL.set("initial");
+        PLAIN.set("plain");
+        String[] child = new String[1];
+        Thread thread = new Thread(() -> {
+            child[0] = ITL.get() + ":" + (PLAIN.get() == null);
+        });
+        // The snapshot is construction time: this change must not reach the child.
+        ITL.set("changed");
+        thread.start();
+        thread.join();
+        return child[0] + ":" + ITL.get();
+    }
+
+    static class PrefixedInheritable extends InheritableThreadLocal<String> {
+        @Override
+        protected String childValue(String parentValue) {
+            return "child-" + parentValue;
+        }
+    }
+
+    static final PrefixedInheritable PREFIXED = new PrefixedInheritable();
+
+    public static String childValueOverride() throws Exception {
+        PREFIXED.set("base");
+        String[] seen = new String[1];
+        Thread thread = new Thread(() -> seen[0] = PREFIXED.get());
+        PREFIXED.set("late");
+        thread.start();
+        thread.join();
+        return seen[0] + ":" + PREFIXED.get();
+    }
 }
