@@ -34,11 +34,21 @@ synchronize, and where do thread-local values live?
    Rust thread and remove it on drop. `check_no_locks_held` reports only the current
    thread's guards.
 7. `Thread.start` registers a new `ThreadState`, spawns an OS thread and runs the stored
-   `Runnable` (or the Thread subclass's `run`) through the interpreter. `join` waits on
-   the join handle; `isAlive` reads the live set.
+   `Runnable` (or the Thread subclass's `run`) through the interpreter. Every started
+   thread gets a completion signal (a finished flag and a `Condvar`); `join` waits on it,
+   with an optional deadline, and only then joins the stored handle. A timed-out join
+   leaves the handle in place, so a later `join` still waits correctly, and the signal
+   outlives the thread so joining a finished thread returns immediately. `join()` and
+   `join(0)` have no deadline; `join(long,int)` adds the nanosecond part. `isAlive` reads
+   the live set.
 8. `synchronized` uses a `Shared` monitor table: `monitor_enter` blocks while another
    thread owns the object, and `wait` releases it and reacquires after `notify`. Each
-   `ThreadState` owns its `ThreadLocal` map and `Thread` object.
+   `ThreadState` owns its `ThreadLocal` map and `Thread` object. `wait` records the
+   object's notify generation while it still owns the monitor, releases the monitor,
+   then waits on the generation with an optional timeout (`Condvar::wait_timeout`); a
+   notification increments the generation, so a notify that races the timeout is not
+   lost. On wake or timeout the waiter reacquires the monitor with its saved recursion
+   count. A timed-out wait returns normally; `wait()` and `wait(0)` have no deadline.
 9. `Thread.sleep` waits on a per-thread condition variable for its remaining timeout.
    `Thread.interrupt` sets the flag and notifies that variable, so the sleeper wakes
    promptly; the native clears the flag and throws a synthesized
@@ -55,11 +65,15 @@ synchronize, and where do thread-local values live?
 - a duplicate thread id is rejected until it unregisters;
 - another thread holding the heap does not make the current thread's lock probe fail.
 
-`cargo test -p rava-interp --test threads` exits 0 with seven tests:
+`cargo test -p rava-interp --test threads` exits 0 with ten tests:
 
 - parent and child `ThreadLocal` values stay isolated across `join`;
 - two threads increment a `synchronized` counter 40,000 times with no lost update;
 - `wait`/`notifyAll` wakes a blocked thread;
+- `join(20)` against a 300 ms child returns in about 20 ms with `isAlive()` true, and
+  `join(long,int)` behaves the same with the nanosecond part;
+- `wait(20)` without a notify returns in about 20 ms, and `wait(0)` still blocks until a
+  later notify;
 - an interrupt flag stops a cooperative `yield` loop;
 - an interrupt wakes a sleeping thread, whose `catch (InterruptedException)` runs in
   under 500 ms with `isInterrupted()` false afterwards;
@@ -75,7 +89,8 @@ synchronize, and where do thread-local values live?
 - A registered thread must poll `park_at_safepoint`; this is cooperative, not preemptive.
 - There is no collector yet. `registered_roots` publishes a snapshot; reachability and
   enqueueing are M5.5.
-- Timed `join`/`wait` ignore their timeout.
+- `interrupt` does not wake a thread blocked in `wait`/`join`; only `sleep` is
+  interruptible.
 - `setDaemon`/`setDefaultUncaughtExceptionHandler` abort for missing natives; `getState` is
   always `RUNNABLE`, `getName` is always `"main"`, `getId` is not stable after termination,
   priority is fixed, and the Java uncaught handler is not invoked.
