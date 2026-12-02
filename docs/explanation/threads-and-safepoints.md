@@ -10,6 +10,9 @@ synchronize, and where do thread-local values live?
 - `Shared::register_thread`, `Shared::unregister_thread` and `Shared::registered_threads`
   are the registry seam in [`crates/vm/src/shared.rs`](../../crates/vm/src/shared.rs).
 - `Shared::stop_the_world` and `SafepointGuard` request, await and release the stop.
+- `Shared::init_thread_metadata`, `Shared::ensure_main_thread_metadata`,
+  `Shared::thread_metadata` and the name/daemon/priority/lifecycle setters are the
+  `Thread` identity seam in the same file.
 - `ThreadState::park_at_safepoint` is the per-thread acknowledgement in
   [`crates/vm/src/thread.rs`](../../crates/vm/src/thread.rs).
 - `HeapGuard`, returned by `Shared::heap`, marks heap ownership per Rust thread for
@@ -54,6 +57,22 @@ synchronize, and where do thread-local values live?
    promptly; the native clears the flag and throws a synthesized
    `java/lang/InterruptedException` through `VmError::Thrown`, which the caller's
    exception table catches.
+10. A `Thread` constructor claims the object's identity in `Shared`'s metadata table: an
+    id from the global counter, the name from the constructor argument (or the default
+    `Thread-<id>`) and priority 5, non-daemon, `NEW`. `start` reuses that id for the
+    `ThreadState` registration instead of allocating a second one, moves the record to
+    `RUNNABLE` and marks the thread started/alive. The spawned job moves the record to
+    `TERMINATED` before it signals completion, so a `join` that returns sees a stable
+    `getState`. The table keeps the record after termination: `getId`, `getName`,
+    `getPriority`, `getState` and `isDaemon` keep answering. `currentThread` on the main
+    thread creates id 1, name `main`, `RUNNABLE`, already started, so `setDaemon` there
+    throws `IllegalThreadStateException` as on the JDK.
+11. `getState` maps the lifecycle record to the installed `Thread$State` constant.
+    `Thread$State` itself declares no `toString`, so an explicit call resolves to
+    `Enum.toString` (the constant name). `String.valueOf(Object)` and string
+    concatenation take the object-text path instead; `object_text::resolve_text` treats
+    an enum constant as its declaring class, so the same `Enum.toString` answers and the
+    text is the constant name rather than the `ClassName@hex` structural shape.
 
 ## Evidence
 
@@ -65,7 +84,7 @@ synchronize, and where do thread-local values live?
 - a duplicate thread id is rejected until it unregisters;
 - another thread holding the heap does not make the current thread's lock probe fail.
 
-`cargo test -p rava-interp --test threads` exits 0 with ten tests:
+`cargo test -p rava-interp --test threads` exits 0 with eighteen tests:
 
 - parent and child `ThreadLocal` values stay isolated across `join`;
 - two threads increment a `synchronized` counter 40,000 times with no lost update;
@@ -78,7 +97,17 @@ synchronize, and where do thread-local values live?
 - an interrupt wakes a sleeping thread, whose `catch (InterruptedException)` runs in
   under 500 ms with `isInterrupted()` false afterwards;
 - `Thread.sleep(5)` completes in milliseconds, not seconds;
-- a child `currentThread` differs from the parent.
+- a child `currentThread` differs from the parent;
+- a child reports `NEW` before `start`, `RUNNABLE` while it sleeps, and `TERMINATED` after
+  `join`;
+- `Thread.State.NEW.toString()`, `String.valueOf(Thread.State.NEW)` and concatenation all
+  render `"NEW"`;
+- a named worker keeps its name and id across termination, honours
+  `setDaemon(true)`/`setPriority(7)`, and main is id 1 named `"main"` and `RUNNABLE`;
+- `setDaemon` after `start` throws `IllegalThreadStateException`, on the child and on main;
+- `setPriority(11)` throws `IllegalArgumentException` and leaves the default priority 5;
+- a constructed, never-started `new Thread()` reports `NEW`, a default `Thread-` name and an
+  id above main's; every public constructor records its name and runnable.
 
 ## Boundaries
 
@@ -91,11 +120,13 @@ synchronize, and where do thread-local values live?
   enqueueing are M5.5.
 - `interrupt` does not wake a thread blocked in `wait`/`join`; only `sleep` is
   interruptible.
-- `setDaemon`/`setDefaultUncaughtExceptionHandler` abort for missing natives; `getState` is
-  always `RUNNABLE`, `getName` is always `"main"`, `getId` is not stable after termination,
-  priority is fixed, and the Java uncaught handler is not invoked.
-- `InheritableThreadLocal` does not copy a child value. Executors, latches, blocking queues
-  and stack traces are later slices.
+- `getState` has no scheduler state to report: a blocked or waiting thread is `RUNNABLE`,
+  and `BLOCKED`/`WAITING`/`TIMED_WAITING` are never produced.
+- `setDaemon` records the flag; there is no daemon process-exit policy, so the VM does not
+  stop when only daemon threads remain.
+- `setDefaultUncaughtExceptionHandler` still aborts for a missing native and the Java
+  uncaught handler is not invoked; `InheritableThreadLocal` does not copy a child value.
+- Executors, latches, blocking queues and stack traces are later slices.
 
 ## Owners
 
