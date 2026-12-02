@@ -183,6 +183,19 @@ impl ThreadState {
             .remove(&reference);
     }
 
+    /// Every `(key, value)` pair in this thread's `ThreadLocal` map.
+    ///
+    /// The entries are copied out under the lock, so a caller may run Java
+    /// (`InheritableThreadLocal.childValue`) while iterating the snapshot.
+    pub fn thread_local_entries(&self) -> Vec<(ObjRef, Value)> {
+        self.thread_locals
+            .lock()
+            .expect("thread-local lock poisoned")
+            .iter()
+            .map(|(reference, value)| (*reference, *value))
+            .collect()
+    }
+
     /// The references retained by this thread's object and thread-local values.
     pub fn thread_local_roots(&self) -> Vec<ObjRef> {
         let mut roots = Vec::new();
