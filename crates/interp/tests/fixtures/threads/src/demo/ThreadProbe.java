@@ -88,6 +88,27 @@ public class ThreadProbe {
         return seen;
     }
 
+    public static String sleepInterrupt() throws Exception {
+        String[] outcome = new String[1];
+        long[] elapsed = new long[1];
+        Thread child = new Thread(() -> {
+            long start = System.currentTimeMillis();
+            try {
+                Thread.sleep(1_000);
+                outcome[0] = "slept";
+            } catch (InterruptedException error) {
+                elapsed[0] = System.currentTimeMillis() - start;
+                outcome[0] = "caught";
+            }
+            outcome[0] = outcome[0] + ":" + Thread.currentThread().isInterrupted();
+        });
+        child.start();
+        Thread.sleep(50);
+        child.interrupt();
+        child.join();
+        return outcome[0] + ":" + (elapsed[0] < 500 ? "fast" : "slow");
+    }
+
     public static String currentThread() throws Exception {
         Thread main = Thread.currentThread();
         String[] result = new String[1];
