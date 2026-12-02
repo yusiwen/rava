@@ -178,6 +178,67 @@ struct ThreadCompletion {
     signal: std::sync::Condvar,
 }
 
+/// The `Thread.State` value a Java thread observes in this VM.
+///
+/// There is no scheduler state to report: a running thread is `RUNNABLE`, and the two
+/// edges the Java API can observe are `NEW` before `start` and `TERMINATED` after the
+/// job returns. `BLOCKED` and the waiting states are never produced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadLifecycle {
+    New,
+    Runnable,
+    Terminated,
+}
+
+impl ThreadLifecycle {
+    /// The `java.lang.Thread$State` constant name this lifecycle reports.
+    pub fn java_name(self) -> &'static str {
+        match self {
+            ThreadLifecycle::New => "NEW",
+            ThreadLifecycle::Runnable => "RUNNABLE",
+            ThreadLifecycle::Terminated => "TERMINATED",
+        }
+    }
+}
+
+/// The identity and lifecycle of one `java.lang.Thread` object.
+///
+/// The values are Rust text and numbers, so the table owns no Java reference. A `Thread`
+/// constructor (or `currentThread` for main) creates the entry, and it stays in the
+/// table after termination: `getId`, `getName`, `getPriority` and `getState` keep
+/// answering, exactly as the JDK does. The id is claimed at construction, so a thread
+/// that never starts still owns one.
+#[derive(Debug, Clone)]
+pub struct ThreadMetadata {
+    id: u64,
+    name: String,
+    daemon: bool,
+    priority: i32,
+    state: ThreadLifecycle,
+}
+
+impl ThreadMetadata {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn daemon(&self) -> bool {
+        self.daemon
+    }
+
+    pub fn priority(&self) -> i32 {
+        self.priority
+    }
+
+    pub fn state(&self) -> ThreadLifecycle {
+        self.state
+    }
+}
+
 pub struct Shared {
     classes: TrackedRwLock<ClassTable>,
     heap: Mutex<Heap>,
@@ -295,6 +356,10 @@ pub struct Shared {
     thread_alive: Mutex<HashSet<ObjRef>>,
     /// Threads that have ever been started, so `start` cannot run twice.
     thread_started: Mutex<HashSet<ObjRef>>,
+    /// The identity and lifecycle of every `java.lang.Thread` object. The table outlives
+    /// termination, so `getId`/`getName`/`getState` stay stable. It holds Rust values
+    /// only, and is not a root source.
+    thread_metadata: Mutex<HashMap<ObjRef, ThreadMetadata>>,
     /// The next id assigned to a real Java thread.
     next_thread_id: AtomicU64,
     /// A weak self-reference, attached by the runtime owner so a native can spawn a thread
@@ -667,6 +732,7 @@ impl Shared {
             thread_states: Mutex::new(HashMap::new()),
             thread_alive: Mutex::new(HashSet::new()),
             thread_started: Mutex::new(HashSet::new()),
+            thread_metadata: Mutex::new(HashMap::new()),
             next_thread_id: AtomicU64::new(2),
             self_arc: OnceLock::new(),
             loader_objects: TrackedMutex::new(SharedLock::LoaderObjects, HashMap::new()),
@@ -2081,6 +2147,120 @@ impl Shared {
     /// The id to assign to the next real Java thread.
     pub fn next_thread_id(&self) -> u64 {
         self.next_thread_id.fetch_add(1, Ordering::SeqCst)
+    }
+
+    /// Record the identity of a `Thread` object at construction time.
+    ///
+    /// The id is claimed here, not in `start`, so a constructed-but-not-started thread
+    /// already has the id `getId` reports and `start` reuses it. A `None` name becomes
+    /// the JDK-shaped default `Thread-<id>`. A second constructor call on the same
+    /// object keeps the first record, which is the identity the object was created with.
+    pub fn init_thread_metadata(&self, thread: ObjRef, name: Option<String>) -> ThreadMetadata {
+        let mut metadata = self
+            .thread_metadata
+            .lock()
+            .expect("thread metadata lock poisoned");
+        if let Some(existing) = metadata.get(&thread) {
+            return existing.clone();
+        }
+        let id = self.next_thread_id();
+        let entry = ThreadMetadata {
+            id,
+            name: name.unwrap_or_else(|| format!("Thread-{id}")),
+            daemon: false,
+            priority: 5,
+            state: ThreadLifecycle::New,
+        };
+        metadata.insert(thread, entry.clone());
+        entry
+    }
+
+    /// Record the main thread the first time `currentThread` allocates its `Thread`
+    /// object.
+    ///
+    /// Main is id 1, named `main`, non-daemon, priority 5 and `RUNNABLE`. It is marked
+    /// started and alive so `setDaemon` after start throws like it does on the JDK's
+    /// main thread, and `isAlive` answers true.
+    pub fn ensure_main_thread_metadata(&self, thread: ObjRef) -> ThreadMetadata {
+        let entry = {
+            let mut metadata = self
+                .thread_metadata
+                .lock()
+                .expect("thread metadata lock poisoned");
+            metadata
+                .entry(thread)
+                .or_insert_with(|| ThreadMetadata {
+                    id: 1,
+                    name: "main".to_owned(),
+                    daemon: false,
+                    priority: 5,
+                    state: ThreadLifecycle::Runnable,
+                })
+                .clone()
+        };
+        if !self.is_thread_started(thread) {
+            self.mark_thread_started(thread);
+        }
+        entry
+    }
+
+    /// The identity record of a `Thread`, or `None` for an object this VM did not
+    /// create.
+    pub fn thread_metadata(&self, thread: ObjRef) -> Option<ThreadMetadata> {
+        self.thread_metadata
+            .lock()
+            .expect("thread metadata lock poisoned")
+            .get(&thread)
+            .cloned()
+    }
+
+    /// Replace a `Thread`'s name. A missing record is left missing.
+    pub fn set_thread_name(&self, thread: ObjRef, name: String) {
+        if let Some(entry) = self
+            .thread_metadata
+            .lock()
+            .expect("thread metadata lock poisoned")
+            .get_mut(&thread)
+        {
+            entry.name = name;
+        }
+    }
+
+    /// Replace a `Thread`'s daemon flag. `Thread.setDaemon` checks the started set
+    /// before it calls this.
+    pub fn set_thread_daemon(&self, thread: ObjRef, daemon: bool) {
+        if let Some(entry) = self
+            .thread_metadata
+            .lock()
+            .expect("thread metadata lock poisoned")
+            .get_mut(&thread)
+        {
+            entry.daemon = daemon;
+        }
+    }
+
+    /// Replace a `Thread`'s priority. `Thread.setPriority` validates the range.
+    pub fn set_thread_priority(&self, thread: ObjRef, priority: i32) {
+        if let Some(entry) = self
+            .thread_metadata
+            .lock()
+            .expect("thread metadata lock poisoned")
+            .get_mut(&thread)
+        {
+            entry.priority = priority;
+        }
+    }
+
+    /// Move a `Thread` to a new lifecycle state.
+    pub fn set_thread_lifecycle(&self, thread: ObjRef, state: ThreadLifecycle) {
+        if let Some(entry) = self
+            .thread_metadata
+            .lock()
+            .expect("thread metadata lock poisoned")
+            .get_mut(&thread)
+        {
+            entry.state = state;
+        }
     }
 
     /// Record the `Runnable` supplied to a `Thread` constructor.
