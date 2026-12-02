@@ -76,6 +76,21 @@ fn synchronized_blocks_lose_no_updates() {
 }
 
 #[test]
+fn sleep_uses_milliseconds_not_seconds() {
+    let fixture = fixture();
+    let value = call(&fixture, "sleepMillis", "()J")
+        .expect("the sleep probe runs")
+        .expect("a long result");
+    let Value::Long(elapsed) = value else {
+        panic!("sleepMillis should return a long");
+    };
+    assert!(
+        (0..1_000).contains(&elapsed),
+        "Thread.sleep(5) took {elapsed} ms"
+    );
+}
+
+#[test]
 fn wait_and_notify_wake_a_blocked_thread() {
     let fixture = fixture();
     assert_eq!(string_value(&fixture, "waitNotify"), "awake");

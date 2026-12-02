@@ -38,6 +38,12 @@ public class ThreadProbe {
         return count;
     }
 
+    public static long sleepMillis() throws Exception {
+        long start = System.currentTimeMillis();
+        Thread.sleep(5);
+        return System.currentTimeMillis() - start;
+    }
+
     static final Object WAIT_LOCK = new Object();
     static boolean ready;
     static String seen;
