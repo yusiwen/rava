@@ -3,8 +3,9 @@
 `demo.ThreadProbe` is ordinary Java compiled with `javac --release 17`. It exercises the
 real-thread path: parent/child `ThreadLocal` isolation, a 40,000-increment synchronized
 counter, `wait`/`notifyAll`, an interrupt-flag loop, an interrupt that wakes
-`Thread.sleep` with a catchable `InterruptedException`, and `Thread.currentThread`
-identity.
+`Thread.sleep` with a catchable `InterruptedException`, `Thread.currentThread` identity,
+timed `join`/`join(long,int)` against a 300 ms child, and a timed `wait` followed by an
+indefinite `wait(0)`.
 
 The compiled class is committed so CI needs no JDK.
 
