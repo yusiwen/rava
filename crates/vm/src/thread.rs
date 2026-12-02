@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::heap::ObjRef;
 use crate::value::Value;
@@ -57,6 +58,8 @@ pub struct ThreadState {
     thread_object: Mutex<Option<ObjRef>>,
     thread_locals: Mutex<HashMap<ObjRef, Value>>,
     interrupted: AtomicBool,
+    sleep_lock: Mutex<()>,
+    sleep_signal: Condvar,
 }
 
 impl ThreadState {
@@ -74,12 +77,20 @@ impl ThreadState {
             thread_object: Mutex::new(None),
             thread_locals: Mutex::new(HashMap::new()),
             interrupted: AtomicBool::new(false),
+            sleep_lock: Mutex::new(()),
+            sleep_signal: Condvar::new(),
         }
     }
 
-    /// Set this thread's interrupt flag.
+    /// Set this thread's interrupt flag and wake it if it is sleeping.
+    ///
+    /// The sleep lock is taken before the notification so a sleeper cannot observe the
+    /// flag, start waiting and then miss the wake-up: either it sees the flag at its
+    /// check, or this call reaches the notification only after the sleeper is waiting.
     pub fn interrupt(&self) {
         self.interrupted.store(true, Ordering::SeqCst);
+        let _guard = self.sleep_lock.lock().expect("sleep lock poisoned");
+        self.sleep_signal.notify_all();
     }
 
     /// Read this thread's interrupt flag.
@@ -90,6 +101,45 @@ impl ThreadState {
     /// Read and clear this thread's interrupt flag.
     pub fn take_interrupted(&self) -> bool {
         self.interrupted.swap(false, Ordering::SeqCst)
+    }
+
+    /// Sleep for `duration`, returning early when this thread is interrupted.
+    ///
+    /// Returns `true` when the interrupt flag was set, leaving it set so the caller can
+    /// clear it with [`Self::take_interrupted`] as it delivers `InterruptedException`.
+    /// A zero duration yields instead of waiting, matching `Thread.sleep(0, 0)`.
+    pub fn sleep(&self, duration: Duration) -> bool {
+        if duration.is_zero() {
+            std::thread::yield_now();
+            return self.is_interrupted();
+        }
+        let mut guard = self.sleep_lock.lock().expect("sleep lock poisoned");
+        if self.is_interrupted() {
+            return true;
+        }
+        let start = Instant::now();
+        let mut remaining = duration;
+        loop {
+            let (next, timed_out) = self
+                .sleep_signal
+                .wait_timeout(guard, remaining)
+                .expect("sleep lock poisoned");
+            guard = next;
+            if self.is_interrupted() {
+                return true;
+            }
+            if timed_out.timed_out() {
+                return false;
+            }
+            // A spurious wake-up does not shorten the sleep: wait out what is left.
+            let Some(left) = duration.checked_sub(start.elapsed()) else {
+                return false;
+            };
+            if left.is_zero() {
+                return false;
+            }
+            remaining = left;
+        }
     }
 
     /// The `java.lang.Thread` object for this VM thread.

@@ -1,7 +1,9 @@
-//! `java.lang.Thread` natives for the single-threaded VM (M2.23).
+//! `java.lang.Thread` natives for the VM (M2.23).
 //!
-//! M5 introduces real threads. Until then `currentThread` returns one cached `Thread`
-//! object, `sleep`/`yield`/`join` return immediately, and `getState` reports `RUNNABLE`.
+//! M5.2 moves real `start`/`join`/`isAlive` execution to the interpreter's thread runtime.
+//! This module owns the rest of the `Thread` surface: `currentThread` returns this
+//! thread's `Thread` object, `sleep` waits on the per-thread sleep signal that
+//! `interrupt` wakes, `yield` yields, and `getState` reports `RUNNABLE`.
 //! Spring's lifecycle code reads `Thread.currentThread()` and compares its state with
 //! `Thread.State.WAITING`, so the six enum constants are installed into `Thread$State`'s
 //! statics exactly as `java.util.logging.Level` is.
@@ -341,7 +343,7 @@ fn thread_get_id(
 }
 
 fn thread_sleep(
-    _shared: &Shared,
+    shared: &Shared,
     thread: &ThreadState,
     _loader: LoaderId,
     _receiver: ObjRef,
@@ -359,18 +361,17 @@ fn thread_sleep(
         Some(Value::Int(value)) => value.max(0) as u32,
         _ => 0,
     };
-    if thread.take_interrupted() {
-        return Err(VmError::Native("InterruptedException".to_owned()));
-    }
-    if millis == 0 && nanos == 0 {
-        std::thread::yield_now();
-    } else {
-        let duration = std::time::Duration::from_millis(millis)
-            .saturating_add(std::time::Duration::from_nanos(u64::from(nanos)));
-        std::thread::sleep(duration);
-    }
-    if thread.take_interrupted() {
-        return Err(VmError::Native("InterruptedException".to_owned()));
+    let duration = std::time::Duration::from_millis(millis)
+        .saturating_add(std::time::Duration::from_nanos(u64::from(nanos)));
+    // `ThreadState::sleep` yields for a zero duration and returns promptly when the
+    // sleeping thread is interrupted; clearing the flag here is what makes
+    // `isInterrupted()` false in the catch block.
+    if thread.sleep(duration) && thread.take_interrupted() {
+        return Err(VmError::Thrown(crate::exceptions::new_throwable(
+            shared,
+            "java/lang/InterruptedException",
+            "sleep interrupted".to_owned(),
+        )?));
     }
     Ok(None)
 }
