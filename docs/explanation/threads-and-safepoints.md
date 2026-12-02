@@ -39,6 +39,11 @@ synchronize, and where do thread-local values live?
 8. `synchronized` uses a `Shared` monitor table: `monitor_enter` blocks while another
    thread owns the object, and `wait` releases it and reacquires after `notify`. Each
    `ThreadState` owns its `ThreadLocal` map and `Thread` object.
+9. `Thread.sleep` waits on a per-thread condition variable for its remaining timeout.
+   `Thread.interrupt` sets the flag and notifies that variable, so the sleeper wakes
+   promptly; the native clears the flag and throws a synthesized
+   `java/lang/InterruptedException` through `VmError::Thrown`, which the caller's
+   exception table catches.
 
 ## Evidence
 
@@ -50,12 +55,14 @@ synchronize, and where do thread-local values live?
 - a duplicate thread id is rejected until it unregisters;
 - another thread holding the heap does not make the current thread's lock probe fail.
 
-`cargo test -p rava-interp --test threads` exits 0 with six tests:
+`cargo test -p rava-interp --test threads` exits 0 with seven tests:
 
 - parent and child `ThreadLocal` values stay isolated across `join`;
 - two threads increment a `synchronized` counter 40,000 times with no lost update;
 - `wait`/`notifyAll` wakes a blocked thread;
 - an interrupt flag stops a cooperative `yield` loop;
+- an interrupt wakes a sleeping thread, whose `catch (InterruptedException)` runs in
+  under 500 ms with `isInterrupted()` false afterwards;
 - `Thread.sleep(5)` completes in milliseconds, not seconds;
 - a child `currentThread` differs from the parent.
 
@@ -68,8 +75,7 @@ synchronize, and where do thread-local values live?
 - A registered thread must poll `park_at_safepoint`; this is cooperative, not preemptive.
 - There is no collector yet. `registered_roots` publishes a snapshot; reachability and
   enqueueing are M5.5.
-- Timed `join`/`wait` ignore their timeout; sleep interruption is a typed VM error rather
-  than a catchable `InterruptedException`.
+- Timed `join`/`wait` ignore their timeout.
 - `setDaemon`/`setDefaultUncaughtExceptionHandler` abort for missing natives; `getState` is
   always `RUNNABLE`, `getName` is always `"main"`, `getId` is not stable after termination,
   priority is fixed, and the Java uncaught handler is not invoked.
