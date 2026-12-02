@@ -211,4 +211,118 @@ public class ThreadProbe {
         return timedWaitElapsed + ":" + timedWaitWithoutNotify + ":"
                 + (wakeAt >= blockNotifyAt);
     }
+
+    public static String lifecycle() throws Exception {
+        Thread child = new Thread(() -> {
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException error) {
+                throw new RuntimeException(error);
+            }
+        });
+        String before = child.getState().toString();
+        child.start();
+        String running = null;
+        long deadline = System.currentTimeMillis() + 2_000;
+        while (System.currentTimeMillis() < deadline) {
+            String state = child.getState().toString();
+            if ("RUNNABLE".equals(state)) {
+                running = state;
+                break;
+            }
+            Thread.yield();
+        }
+        child.join();
+        return before + ":" + running + ":" + child.getState().toString();
+    }
+
+    public static String stateText() {
+        Thread.State state = Thread.State.NEW;
+        return state.toString() + ":" + String.valueOf(state) + ":" + ("" + state);
+    }
+
+    public static String identity() throws Exception {
+        Thread child = new Thread(() -> {
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException error) {
+                throw new RuntimeException(error);
+            }
+        }, "worker");
+        String nameBefore = child.getName();
+        boolean daemonBefore = child.isDaemon();
+        child.setDaemon(true);
+        boolean daemonAfter = child.isDaemon();
+        child.setPriority(7);
+        int priority = child.getPriority();
+        long idBefore = child.getId();
+        child.start();
+        child.join();
+        long idAfter = child.getId();
+        String nameAfter = child.getName();
+        Thread main = Thread.currentThread();
+        return nameBefore + ":" + daemonBefore + ":" + daemonAfter + ":" + priority + ":"
+                + idBefore + ":" + idAfter + ":" + nameAfter + ":" + main.getName() + ":"
+                + main.getId() + ":" + main.getState();
+    }
+
+    public static String daemonAfterStart() throws Exception {
+        Thread child = new Thread(() -> {
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException error) {
+                throw new RuntimeException(error);
+            }
+        });
+        child.start();
+        String outcome;
+        try {
+            child.setDaemon(true);
+            outcome = "no-throw";
+        } catch (IllegalThreadStateException error) {
+            outcome = "threw";
+        }
+        child.join();
+        return outcome;
+    }
+
+    public static String mainDaemon() {
+        try {
+            Thread.currentThread().setDaemon(true);
+            return "no-throw";
+        } catch (IllegalThreadStateException error) {
+            return "threw";
+        }
+    }
+
+    public static String priorityRange() {
+        Thread child = new Thread(() -> { });
+        try {
+            child.setPriority(11);
+            return "no-throw";
+        } catch (IllegalArgumentException error) {
+            return child.getPriority() == 5 ? "threw" : "priority=" + child.getPriority();
+        }
+    }
+
+    public static String constructed() {
+        Thread child = new Thread();
+        return child.getState().toString() + ":" + child.getName().startsWith("Thread-") + ":"
+                + (child.getId() > 1);
+    }
+
+    public static String constructors() {
+        ThreadGroup group = new ThreadGroup("workers");
+        Thread none = new Thread();
+        Thread runnable = new Thread(() -> { });
+        Thread runnableNamed = new Thread(() -> { }, "runnable");
+        Thread named = new Thread("named");
+        Thread groupRunnable = new Thread(group, () -> { });
+        Thread groupNamed = new Thread(group, "group-named");
+        Thread groupRunnableNamed = new Thread(group, () -> { }, "group-runnable");
+        return none.getState().toString() + ":" + runnable.getState().toString() + ":"
+                + runnableNamed.getName() + ":" + named.getName() + ":"
+                + groupRunnable.getState().toString() + ":" + groupNamed.getName() + ":"
+                + groupRunnableNamed.getName();
+    }
 }
