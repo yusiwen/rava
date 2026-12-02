@@ -7,11 +7,12 @@
 //! [`rava_vm::Hooks::register_object_text`]; the VM's `object_text` calls it for an object
 //! that is not already a known wrapper/string/builder shape.
 //!
-//! The resolver dispatches `toString` for an ordinary `Instance`, for the VM's
-//! `List`/`Set`/`Map` shapes (their `AbstractCollection`/`AbstractMap` text, #108) and for
-//! a `MapEntry` (the `Map.Entry` text). It returns `None` when the class does not override
-//! `toString` (the resolved declaration is `java.lang.Object`, whose text is the VM's
-//! `ClassName@hex` shape) and for arrays, class objects and lambdas, which keep their
+//! The resolver dispatches `toString` for an ordinary `Instance`, for an enum constant
+//! (whose class is its declaring enum, so `Enum.toString` answers the constant name), for
+//! the VM's `List`/`Set`/`Map` shapes (their `AbstractCollection`/`AbstractMap` text, #108)
+//! and for a `MapEntry` (the `Map.Entry` text). It returns `None` when the class does not
+//! override `toString` (the resolved declaration is `java.lang.Object`, whose text is the
+//! VM's `ClassName@hex` shape) and for arrays, class objects and lambdas, which keep their
 //! structural text. The heap lock is never held across the Java call, the same rule as
 //! [`crate::collection_equality`].
 
@@ -42,6 +43,9 @@ fn resolve_text(
         let heap = shared.heap();
         match heap.get(reference) {
             Ok(HeapObject::Instance(instance)) => Shape::Class(instance.class),
+            // An enum constant is not a `HeapObject::Instance`, but it dispatches like one:
+            // its declaring class resolves `toString` to `Enum.toString` (the name).
+            Ok(HeapObject::Enum(constant)) => Shape::Class(constant.class),
             Ok(HeapObject::List(list)) => Shape::Class(list.class),
             Ok(HeapObject::Set(set)) => Shape::Class(set.class),
             Ok(HeapObject::Map(map)) => Shape::Class(map.class),
