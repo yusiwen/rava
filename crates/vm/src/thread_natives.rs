@@ -3,10 +3,17 @@
 //! M5.2 moves real `start`/`join`/`isAlive` execution to the interpreter's thread runtime.
 //! This module owns the rest of the `Thread` surface: `currentThread` returns this
 //! thread's `Thread` object, `sleep` waits on the per-thread sleep signal that
-//! `interrupt` wakes, `yield` yields, and `getState` reports `RUNNABLE`.
+//! `interrupt` wakes, `yield` yields, and the identity methods (`getName`/`setName`,
+//! `isDaemon`/`setDaemon`, `getId`, `getPriority`/`setPriority`, `getState`) read and
+//! write the per-thread metadata side table. `getState` reports `NEW`, `RUNNABLE` or
+//! `TERMINATED`; a blocking or waiting thread still reports `RUNNABLE` because the VM
+//! has no scheduler state to observe.
 //! Spring's lifecycle code reads `Thread.currentThread()` and compares its state with
 //! `Thread.State.WAITING`, so the six enum constants are installed into `Thread$State`'s
 //! statics exactly as `java.util.logging.Level` is.
+//!
+//! The constructors live in `rava_interp::thread_runtime`, because they claim the id and
+//! record the name on an object whose `start` the interpreter owns.
 //!
 //! `ClassLoader` natives live in [`crate::class_loader`] (M3.3); this module only answers
 //! `Thread.getContextClassLoader`/`setContextClassLoader` through the application loader
@@ -17,7 +24,7 @@ use std::time::Duration;
 use crate::VmError;
 use crate::heap::{EnumConstant, ObjRef};
 use crate::loader::LoaderId;
-use crate::shared::Shared;
+use crate::shared::{Shared, ThreadLifecycle};
 use crate::thread::ThreadState;
 use crate::value::Value;
 
@@ -36,18 +43,8 @@ const THREAD_STATES: [&str; 6] = [
 ];
 
 pub fn register_natives(shared: &Shared) {
-    // A `Thread` object exists before M5; its constructors only record nothing, and
-    // `start` stays a no-op. Boot's logging stack allocates a thread for its background
-    // initializer, which is the production path that must not fail.
-    for descriptor in [
-        "()V",
-        "(Ljava/lang/Runnable;)V",
-        "(Ljava/lang/Runnable;Ljava/lang/String;)V",
-        "(Ljava/lang/String;)V",
-        "(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;)V",
-    ] {
-        shared.register_native(THREAD_CLASS, "<init>", descriptor, thread_noop);
-    }
+    // The constructors are registered by `rava_interp::thread_runtime`, which owns the
+    // metadata claim and the runnable record alongside `start`.
     shared.register_native(
         THREAD_CLASS,
         "getThreadGroup",
@@ -99,7 +96,7 @@ pub fn register_natives(shared: &Shared) {
         THREAD_CLASS,
         "setName",
         "(Ljava/lang/String;)V",
-        thread_noop_reference,
+        thread_set_name,
     );
     shared.register_native(
         THREAD_CLASS,
@@ -108,8 +105,10 @@ pub fn register_natives(shared: &Shared) {
         thread_get_state,
     );
     shared.register_native(THREAD_CLASS, "getId", "()J", thread_get_id);
+    shared.register_native(THREAD_CLASS, "isDaemon", "()Z", thread_is_daemon);
+    shared.register_native(THREAD_CLASS, "setDaemon", "(Z)V", thread_set_daemon);
     shared.register_native(THREAD_CLASS, "getPriority", "()I", thread_get_priority);
-    shared.register_native(THREAD_CLASS, "setPriority", "(I)V", thread_noop);
+    shared.register_native(THREAD_CLASS, "setPriority", "(I)V", thread_set_priority);
     shared.register_native(THREAD_CLASS, "sleep", "(J)V", thread_sleep);
     shared.register_native(THREAD_CLASS, "sleep", "(JI)V", thread_sleep);
     shared.register_native(THREAD_CLASS, "yield", "()V", thread_yield);
@@ -257,6 +256,9 @@ fn thread_current(
     }
     let class = shared.load_library_class(THREAD_CLASS)?;
     let reference = shared.allocate_instance(class)?;
+    // The main thread's record is id 1, name `main`, and already started, so
+    // `setDaemon` after start throws exactly as it does on the JDK's main thread.
+    shared.ensure_main_thread_metadata(reference);
     thread.set_thread_object(reference);
     Ok(Some(Value::Ref(reference)))
 }
@@ -343,30 +345,74 @@ fn thread_get_name(
     shared: &Shared,
     _thread: &ThreadState,
     _loader: LoaderId,
-    _receiver: ObjRef,
+    receiver: ObjRef,
     _args: &[Value],
 ) -> Result<Option<Value>, VmError> {
-    let text = shared.intern_string("main");
+    let name = shared
+        .thread_metadata(receiver)
+        .map(|metadata| metadata.name().to_owned())
+        .unwrap_or_else(|| "main".to_owned());
+    let text = shared.intern_string(&name);
     Ok(Some(Value::Ref(text)))
+}
+
+fn thread_set_name(
+    shared: &Shared,
+    _thread: &ThreadState,
+    _loader: LoaderId,
+    receiver: ObjRef,
+    args: &[Value],
+) -> Result<Option<Value>, VmError> {
+    let Some(Value::Ref(reference)) = args.first().copied() else {
+        return Err(VmError::Native(
+            "Thread.setName expects a String argument".to_owned(),
+        ));
+    };
+    if reference.is_null() {
+        return Err(VmError::Thrown(crate::exceptions::new_throwable(
+            shared,
+            "java/lang/NullPointerException",
+            "name cannot be null".to_owned(),
+        )?));
+    }
+    // Copy the text out before the metadata lock: the heap guard must not be held while
+    // another side table is locked.
+    let name = {
+        let heap = shared.heap();
+        heap.string(reference)
+            .map_err(|error| VmError::Native(error.to_string()))?
+            .to_owned()
+    };
+    shared.set_thread_name(receiver, name);
+    Ok(None)
 }
 
 fn thread_get_state(
     shared: &Shared,
     _thread: &ThreadState,
     _loader: LoaderId,
-    _receiver: ObjRef,
+    receiver: ObjRef,
     _args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    let state = shared
+        .thread_metadata(receiver)
+        .map(|metadata| metadata.state())
+        .unwrap_or(ThreadLifecycle::New);
+    thread_state_constant(shared, state.java_name()).map(Some)
+}
+
+/// The installed `java.lang.Thread$State` constant named `name`.
+fn thread_state_constant(shared: &Shared, name: &str) -> Result<Value, VmError> {
     let class = shared.load_library_class(THREAD_STATE_CLASS)?;
     let entry = shared
         .entry(class)
         .ok_or_else(|| VmError::Loader(format!("class id {} is not loaded", class.0)))?;
     let statics = entry.statics.lock().expect("static field lock poisoned");
     let value = statics
-        .get(&("RUNNABLE".to_owned(), format!("L{THREAD_STATE_CLASS};")))
+        .get(&(name.to_owned(), format!("L{THREAD_STATE_CLASS};")))
         .copied()
-        .ok_or_else(|| VmError::Native("Thread.State.RUNNABLE is not installed".to_owned()))?;
-    Ok(Some(value))
+        .ok_or_else(|| VmError::Native(format!("Thread.State.{name} is not installed")))?;
+    Ok(value)
 }
 
 fn thread_get_id(
@@ -377,10 +423,52 @@ fn thread_get_id(
     _args: &[Value],
 ) -> Result<Option<Value>, VmError> {
     let id = shared
-        .thread_state_for(receiver)
-        .map(|state| state.id())
+        .thread_metadata(receiver)
+        .map(|metadata| metadata.id())
         .unwrap_or_else(|| thread.id());
     Ok(Some(Value::Long(id as i64)))
+}
+
+fn thread_is_daemon(
+    shared: &Shared,
+    _thread: &ThreadState,
+    _loader: LoaderId,
+    receiver: ObjRef,
+    _args: &[Value],
+) -> Result<Option<Value>, VmError> {
+    let daemon = shared
+        .thread_metadata(receiver)
+        .map(|metadata| metadata.daemon())
+        .unwrap_or(false);
+    Ok(Some(Value::Int(i32::from(daemon))))
+}
+
+fn thread_set_daemon(
+    shared: &Shared,
+    _thread: &ThreadState,
+    _loader: LoaderId,
+    receiver: ObjRef,
+    args: &[Value],
+) -> Result<Option<Value>, VmError> {
+    let daemon = match args.first().copied() {
+        Some(Value::Int(value)) => value != 0,
+        _ => {
+            return Err(VmError::Native(
+                "Thread.setDaemon expects a boolean argument".to_owned(),
+            ));
+        }
+    };
+    // The JDK refuses a daemon change once the thread has started; main is started from
+    // the moment `currentThread` creates its record.
+    if shared.is_thread_started(receiver) {
+        return Err(VmError::Thrown(crate::exceptions::new_throwable(
+            shared,
+            "java/lang/IllegalThreadStateException",
+            "thread already started".to_owned(),
+        )?));
+    }
+    shared.set_thread_daemon(receiver, daemon);
+    Ok(None)
 }
 
 fn thread_sleep(
@@ -468,13 +556,44 @@ fn thread_interrupted(
 }
 
 fn thread_get_priority(
-    _shared: &Shared,
+    shared: &Shared,
     _thread: &ThreadState,
     _loader: LoaderId,
-    _receiver: ObjRef,
+    receiver: ObjRef,
     _args: &[Value],
 ) -> Result<Option<Value>, VmError> {
-    Ok(Some(Value::Int(5)))
+    let priority = shared
+        .thread_metadata(receiver)
+        .map(|metadata| metadata.priority())
+        .unwrap_or(5);
+    Ok(Some(Value::Int(priority)))
+}
+
+fn thread_set_priority(
+    shared: &Shared,
+    _thread: &ThreadState,
+    _loader: LoaderId,
+    receiver: ObjRef,
+    args: &[Value],
+) -> Result<Option<Value>, VmError> {
+    let priority = match args.first().copied() {
+        Some(Value::Int(value)) => value,
+        _ => {
+            return Err(VmError::Native(
+                "Thread.setPriority expects an int argument".to_owned(),
+            ));
+        }
+    };
+    // `Thread.MIN_PRIORITY`..=`Thread.MAX_PRIORITY`; the JDK reports the same range.
+    if !(1..=10).contains(&priority) {
+        return Err(VmError::Thrown(crate::exceptions::new_throwable(
+            shared,
+            "java/lang/IllegalArgumentException",
+            format!("priority out of range: {priority}"),
+        )?));
+    }
+    shared.set_thread_priority(receiver, priority);
+    Ok(None)
 }
 
 fn thread_noop(
