@@ -11,8 +11,9 @@ synchronize, and where do thread-local values live?
   are the registry seam in [`crates/vm/src/shared.rs`](../../crates/vm/src/shared.rs).
 - `Shared::stop_the_world` and `SafepointGuard` request, await and release the stop.
 - `Shared::init_thread_metadata`, `Shared::ensure_main_thread_metadata`,
-  `Shared::thread_metadata` and the name/daemon/priority/lifecycle setters are the
-  `Thread` identity seam in the same file.
+  `Shared::thread_metadata`, the name/daemon/priority/lifecycle setters, the
+  uncaught-handler slots and the inheritable-thread-local snapshot are the `Thread`
+  metadata seam in the same file.
 - `ThreadState::park_at_safepoint` is the per-thread acknowledgement in
   [`crates/vm/src/thread.rs`](../../crates/vm/src/thread.rs).
 - `HeapGuard`, returned by `Shared::heap`, marks heap ownership per Rust thread for
@@ -73,6 +74,22 @@ synchronize, and where do thread-local values live?
     concatenation take the object-text path instead; `object_text::resolve_text` treats
     an enum constant as its declaring class, so the same `Enum.toString` answers and the
     text is the constant name rather than the `ClassName@hex` structural shape.
+12. The constructor also snapshots the constructing parent's `ThreadLocal` entries whose
+    key class is `java/lang/InheritableThreadLocal` or a subclass (the walk uses
+    `Shared::resolution_superclass`). For each key it calls `childValue(Object)`
+    virtually, so a subclass transforms the value, and stores the `(key, value)` list in
+    the child's metadata. `start` copies that list into the new `ThreadState` before it
+    spawns the OS thread; a parent value changed after construction never reaches the
+    child, and a plain `ThreadLocal` key is never copied.
+13. When the job returns `VmError::Thrown`, the spawning thread's metadata is read for
+    `getUncaughtExceptionHandler`, then `Shared`'s default slot. The chosen handler is
+    invoked with the dying `Thread` object and the throwable through the ordinary
+    `resolve_virtual` + `run_instance_method` path (or `invoke_sam` for a lambda). No
+    metadata or default-handler lock is held across that Java call. With neither handler
+    installed the runtime prints its report; a handler that throws is reported without a
+    recursive dispatch. `Thread.setUncaughtExceptionHandler(null)` and
+    `Thread.setDefaultUncaughtExceptionHandler(null)` clear the slots, and the getter
+    returns null.
 
 ## Evidence
 
@@ -84,7 +101,7 @@ synchronize, and where do thread-local values live?
 - a duplicate thread id is rejected until it unregisters;
 - another thread holding the heap does not make the current thread's lock probe fail.
 
-`cargo test -p rava-interp --test threads` exits 0 with eighteen tests:
+`cargo test -p rava-interp --test threads` exits 0 with twenty-four tests:
 
 - parent and child `ThreadLocal` values stay isolated across `join`;
 - two threads increment a `synchronized` counter 40,000 times with no lost update;
@@ -108,6 +125,16 @@ synchronize, and where do thread-local values live?
 - `setPriority(11)` throws `IllegalArgumentException` and leaves the default priority 5;
 - a constructed, never-started `new Thread()` reports `NEW`, a default `Thread-` name and an
   id above main's; every public constructor records its name and runnable.
+- a Java default handler runs exactly once for a child that throws `RuntimeException("boom")`,
+  receives that child's name and the message, and is cleared afterwards;
+- an instance handler runs and the default handler does not, for both a lambda handler and a
+  named class implementing `Thread.UncaughtExceptionHandler`;
+- `getUncaughtExceptionHandler`/`setUncaughtExceptionHandler` and the default pair set,
+  replace and clear and return null when absent;
+- an `InheritableThreadLocal` value snapshotted at construction reaches the child while the
+  parent's later change does not, and a plain `ThreadLocal` is not inherited;
+- an `InheritableThreadLocal` subclass that overrides `childValue` transforms the value the
+  child sees.
 
 ## Boundaries
 
@@ -124,8 +151,10 @@ synchronize, and where do thread-local values live?
   and `BLOCKED`/`WAITING`/`TIMED_WAITING` are never produced.
 - `setDaemon` records the flag; there is no daemon process-exit policy, so the VM does not
   stop when only daemon threads remain.
-- `setDefaultUncaughtExceptionHandler` still aborts for a missing native and the Java
-  uncaught handler is not invoked; `InheritableThreadLocal` does not copy a child value.
+- Uncaught dispatch has no `ThreadGroup.uncaughtException` fallback; a handler that throws is
+  reported instead of being re-dispatched.
+- An inheritable value is snapshotted once per construction; there is no
+  `ThreadLocal.ThreadLocalMap` representation, so the snapshot is a metadata list.
 - Executors, latches, blocking queues and stack traces are later slices.
 
 ## Owners

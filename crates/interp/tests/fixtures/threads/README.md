@@ -13,6 +13,14 @@ names and ids on a constructed-but-not-started thread, every public constructor,
 `setPriority`/`getPriority` with range validation, a stable `getId`/`getName` after
 termination, and main's `"main"` name and id 1.
 
+The same `#120` pass covers uncaught-exception dispatch and inherited values: a default
+handler receives the throwing child and its `"boom"` message, an instance handler wins
+over a default handler (both a lambda and a named class), the four getters/setters set,
+replace and clear (null when absent), an `InheritableThreadLocal` is snapshotted at
+construction so a later parent change is not visible and a plain `ThreadLocal` is not
+copied, and a subclass overriding `childValue` transforms the value. Every handler probe
+resets the static default handler, including on the failure path.
+
 The compiled class is committed so CI needs no JDK.
 
 Rebuild after editing the source (needs a JDK 17 `javac`):
