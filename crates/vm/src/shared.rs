@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant};
 
 use crate::VmError;
 use crate::heap::{
@@ -168,6 +169,15 @@ struct MonitorOwner {
     count: usize,
 }
 
+/// The completion signal of one started `java.lang.Thread`.
+///
+/// The entry is created by [`Shared::mark_thread_started`] and stays in the table after
+/// the thread finishes, so a timed-out `join` can wait on it again.
+struct ThreadCompletion {
+    finished: Mutex<bool>,
+    signal: std::sync::Condvar,
+}
+
 pub struct Shared {
     classes: TrackedRwLock<ClassTable>,
     heap: Mutex<Heap>,
@@ -277,6 +287,8 @@ pub struct Shared {
     thread_runnables: Mutex<HashMap<ObjRef, Value>>,
     /// The join handle of a started `java.lang.Thread`.
     thread_handles: Mutex<HashMap<ObjRef, std::thread::JoinHandle<()>>>,
+    /// The completion signal of a started `java.lang.Thread`, kept after it finishes.
+    thread_completions: Mutex<HashMap<ObjRef, Arc<ThreadCompletion>>>,
     /// The VM state behind each started `java.lang.Thread`.
     thread_states: Mutex<HashMap<ObjRef, Arc<ThreadState>>>,
     /// Whether a started `java.lang.Thread` is still running.
@@ -651,6 +663,7 @@ impl Shared {
             monitor_wait_signal: std::sync::Condvar::new(),
             thread_runnables: Mutex::new(HashMap::new()),
             thread_handles: Mutex::new(HashMap::new()),
+            thread_completions: Mutex::new(HashMap::new()),
             thread_states: Mutex::new(HashMap::new()),
             thread_alive: Mutex::new(HashSet::new()),
             thread_started: Mutex::new(HashSet::new()),
@@ -2089,6 +2102,16 @@ impl Shared {
 
     /// Mark a `Thread` as started and running.
     pub fn mark_thread_started(&self, thread: ObjRef) {
+        self.thread_completions
+            .lock()
+            .expect("thread completion lock poisoned")
+            .insert(
+                thread,
+                Arc::new(ThreadCompletion {
+                    finished: Mutex::new(false),
+                    signal: std::sync::Condvar::new(),
+                }),
+            );
         self.thread_started
             .lock()
             .expect("thread started lock poisoned")
@@ -2105,6 +2128,19 @@ impl Shared {
             .lock()
             .expect("thread liveness lock poisoned")
             .remove(&thread);
+        let completion = self
+            .thread_completions
+            .lock()
+            .expect("thread completion lock poisoned")
+            .get(&thread)
+            .cloned();
+        if let Some(completion) = completion {
+            *completion
+                .finished
+                .lock()
+                .expect("thread completion lock poisoned") = true;
+            completion.signal.notify_all();
+        }
     }
 
     /// Whether a `Thread` is currently running.
@@ -2156,20 +2192,66 @@ impl Shared {
             .remove(&thread);
     }
 
-    /// Join a started `Thread`, if its handle is still present.
-    pub fn join_thread(&self, thread: ObjRef) -> bool {
+    /// Join a started `Thread`, waiting at most `timeout` for it to finish.
+    ///
+    /// `None` waits indefinitely; `Some` returns `false` without consuming the join
+    /// handle when the deadline passes first, so a later `join` still waits correctly.
+    /// The completion signal outlives the thread, so joining a finished thread returns
+    /// immediately.
+    pub fn join_thread(&self, thread: ObjRef, timeout: Option<Duration>) -> bool {
+        let completion = self
+            .thread_completions
+            .lock()
+            .expect("thread completion lock poisoned")
+            .get(&thread)
+            .cloned();
+        let Some(completion) = completion else {
+            return false;
+        };
+        let mut finished = completion
+            .finished
+            .lock()
+            .expect("thread completion lock poisoned");
+        match timeout {
+            None => {
+                while !*finished {
+                    finished = completion
+                        .signal
+                        .wait(finished)
+                        .expect("thread completion lock poisoned");
+                }
+            }
+            Some(timeout) => {
+                let start = Instant::now();
+                let mut remaining = timeout;
+                while !*finished && !remaining.is_zero() {
+                    let (guard, _) = completion
+                        .signal
+                        .wait_timeout(finished, remaining)
+                        .expect("thread completion lock poisoned");
+                    finished = guard;
+                    let Some(left) = timeout.checked_sub(start.elapsed()) else {
+                        break;
+                    };
+                    remaining = left;
+                }
+                if !*finished {
+                    return false;
+                }
+            }
+        }
+        drop(finished);
         let handle = self
             .thread_handles
             .lock()
             .expect("thread handle lock poisoned")
             .remove(&thread);
+        let joined = handle.is_some();
         if let Some(handle) = handle {
             let _ = handle.join();
-            self.mark_thread_finished(thread);
-            true
-        } else {
-            false
         }
+        self.mark_thread_finished(thread);
+        joined
     }
 
     /// Enter a Java monitor, blocking while another VM thread owns it.
@@ -2229,10 +2311,14 @@ impl Shared {
     }
 
     /// Release a monitor and wait for `Object.notify`/`notifyAll`.
+    ///
+    /// `None` waits indefinitely. `Some` reacquires the monitor with the saved recursion
+    /// count and returns normally when the deadline passes without a notification.
     pub fn monitor_wait(
         &self,
         owner: u64,
         reference: ObjRef,
+        timeout: Option<Duration>,
     ) -> Result<(), crate::thread::MonitorError> {
         if reference.is_null() {
             return Err(crate::thread::MonitorError::Null);
@@ -2260,11 +2346,32 @@ impl Shared {
             .monitor_wait_generations
             .lock()
             .expect("monitor wait lock poisoned");
-        while generations.get(&reference).copied().unwrap_or(0) == generation {
-            generations = self
-                .monitor_wait_signal
-                .wait(generations)
-                .expect("monitor wait lock poisoned");
+        match timeout {
+            None => {
+                while generations.get(&reference).copied().unwrap_or(0) == generation {
+                    generations = self
+                        .monitor_wait_signal
+                        .wait(generations)
+                        .expect("monitor wait lock poisoned");
+                }
+            }
+            Some(timeout) => {
+                let start = Instant::now();
+                let mut remaining = timeout;
+                while generations.get(&reference).copied().unwrap_or(0) == generation
+                    && !remaining.is_zero()
+                {
+                    let (guard, _) = self
+                        .monitor_wait_signal
+                        .wait_timeout(generations, remaining)
+                        .expect("monitor wait lock poisoned");
+                    generations = guard;
+                    let Some(left) = timeout.checked_sub(start.elapsed()) else {
+                        break;
+                    };
+                    remaining = left;
+                }
+            }
         }
         drop(generations);
 

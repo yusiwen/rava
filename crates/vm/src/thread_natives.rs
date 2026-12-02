@@ -12,6 +12,8 @@
 //! `Thread.getContextClassLoader`/`setContextClassLoader` through the application loader
 //! object.
 
+use std::time::Duration;
+
 use crate::VmError;
 use crate::heap::{EnumConstant, ObjRef};
 use crate::loader::LoaderId;
@@ -264,12 +266,51 @@ fn object_wait(
     thread: &ThreadState,
     _loader: LoaderId,
     receiver: ObjRef,
-    _args: &[Value],
+    args: &[Value],
 ) -> Result<Option<Value>, VmError> {
+    let timeout = wait_timeout(shared, args)?;
     shared
-        .monitor_wait(thread.id(), receiver)
+        .monitor_wait(thread.id(), receiver, timeout)
         .map_err(|error| VmError::Native(format!("IllegalMonitorStateException: {error:?}")))?;
     Ok(None)
+}
+
+/// The `Object.wait` timeout encoded by `args`.
+///
+/// An empty argument list, or a zero millisecond/nanosecond pair, waits indefinitely.
+/// Negative or out-of-range values throw `IllegalArgumentException`, as the JDK does.
+fn wait_timeout(shared: &Shared, args: &[Value]) -> Result<Option<Duration>, VmError> {
+    let millis = match args.first().copied() {
+        None => return Ok(None),
+        Some(Value::Long(value)) => value,
+        _ => {
+            return Err(VmError::Native(
+                "Object.wait expects a millisecond argument".to_owned(),
+            ));
+        }
+    };
+    let nanos = match args.get(1).copied() {
+        Some(Value::Int(value)) => value,
+        None => 0,
+        _ => {
+            return Err(VmError::Native(
+                "Object.wait expects a nanosecond argument".to_owned(),
+            ));
+        }
+    };
+    if millis < 0 || !(0..=999_999).contains(&nanos) {
+        return Err(VmError::Thrown(crate::exceptions::new_throwable(
+            shared,
+            "java/lang/IllegalArgumentException",
+            format!("timeout is negative: {millis} ms {nanos} ns"),
+        )?));
+    }
+    if millis == 0 && nanos == 0 {
+        return Ok(None);
+    }
+    Ok(Some(
+        Duration::from_millis(millis as u64).saturating_add(Duration::from_nanos(nanos as u64)),
+    ))
 }
 
 fn object_notify(

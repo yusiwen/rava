@@ -116,3 +116,58 @@ fn current_thread_differs_on_a_child_thread() {
     let fixture = fixture();
     assert_eq!(string_value(&fixture, "currentThread"), "different");
 }
+
+fn elapsed_alive_after(value: &str, probe: &str) -> (i64, String, String) {
+    let parts: Vec<&str> = value.split(':').collect();
+    assert_eq!(parts.len(), 3, "{probe} returned {value}");
+    let elapsed = parts[0]
+        .parse::<i64>()
+        .unwrap_or_else(|_| panic!("{probe} did not return an elapsed millisecond count: {value}"));
+    (elapsed, parts[1].to_owned(), parts[2].to_owned())
+}
+
+#[test]
+fn timed_join_returns_while_a_slow_child_is_alive() {
+    let fixture = fixture();
+    let (elapsed, alive, after) =
+        elapsed_alive_after(&string_value(&fixture, "timedJoin"), "timedJoin");
+    assert!(elapsed < 250, "Thread.join(20) took {elapsed} ms");
+    assert_eq!(alive, "true", "join(20) waited for the child to finish");
+    assert_eq!(
+        after, "false",
+        "the indefinite join did not finish the child"
+    );
+}
+
+#[test]
+fn timed_join_with_nanoseconds_returns_while_the_child_is_alive() {
+    let fixture = fixture();
+    let (elapsed, alive, after) =
+        elapsed_alive_after(&string_value(&fixture, "timedJoinNanos"), "timedJoinNanos");
+    assert!(elapsed < 250, "Thread.join(20, 500000) took {elapsed} ms");
+    assert_eq!(alive, "true", "join(20, 500000) waited for the child");
+    assert_eq!(
+        after, "false",
+        "the indefinite join did not finish the child"
+    );
+}
+
+#[test]
+fn timed_wait_returns_without_a_notify_and_wait_zero_still_blocks() {
+    let fixture = fixture();
+    let value = string_value(&fixture, "timedWait");
+    let parts: Vec<&str> = value.split(':').collect();
+    assert_eq!(parts.len(), 3, "timedWait returned {value}");
+    let elapsed = parts[0]
+        .parse::<i64>()
+        .unwrap_or_else(|_| panic!("timedWait did not return an elapsed count: {value}"));
+    assert!(elapsed < 250, "Object.wait(20) took {elapsed} ms");
+    assert_eq!(
+        parts[1], "true",
+        "wait(20) returned only after the late notify: {value}"
+    );
+    assert_eq!(
+        parts[2], "true",
+        "wait(0) returned before the later notify: {value}"
+    );
+}
