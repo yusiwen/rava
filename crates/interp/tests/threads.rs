@@ -171,3 +171,75 @@ fn timed_wait_returns_without_a_notify_and_wait_zero_still_blocks() {
         "wait(0) returned before the later notify: {value}"
     );
 }
+
+#[test]
+fn thread_state_transitions_new_runnable_terminated() {
+    let fixture = fixture();
+    assert_eq!(
+        string_value(&fixture, "lifecycle"),
+        "NEW:RUNNABLE:TERMINATED"
+    );
+}
+
+#[test]
+fn thread_state_renders_its_constant_name() {
+    let fixture = fixture();
+    assert_eq!(string_value(&fixture, "stateText"), "NEW:NEW:NEW");
+}
+
+#[test]
+fn thread_identity_survives_termination() {
+    let fixture = fixture();
+    let value = string_value(&fixture, "identity");
+    let parts: Vec<&str> = value.split(':').collect();
+    assert_eq!(parts.len(), 10, "identity returned {value}");
+    assert_eq!(parts[0], "worker", "the constructor name was not recorded");
+    assert_eq!(parts[1], "false", "a new thread is not daemon by default");
+    assert_eq!(parts[2], "true", "setDaemon(true) did not change the flag");
+    assert_eq!(parts[3], "7", "setPriority(7) did not change the priority");
+    let before = parts[4]
+        .parse::<i64>()
+        .unwrap_or_else(|_| panic!("identity did not return a numeric id: {value}"));
+    let after = parts[5]
+        .parse::<i64>()
+        .unwrap_or_else(|_| panic!("identity did not return a numeric id after join: {value}"));
+    assert_eq!(before, after, "getId changed after termination: {value}");
+    assert!(before > 1, "a child thread reused the main id: {value}");
+    assert_eq!(parts[6], "worker", "getName changed after termination");
+    assert_eq!(parts[7], "main", "the main thread name is not main");
+    assert_eq!(parts[8], "1", "the main thread id is not 1");
+    assert_eq!(parts[9], "RUNNABLE", "the main thread is not RUNNABLE");
+}
+
+#[test]
+fn setting_daemon_after_start_throws() {
+    let fixture = fixture();
+    assert_eq!(string_value(&fixture, "daemonAfterStart"), "threw");
+}
+
+#[test]
+fn setting_daemon_on_main_throws() {
+    let fixture = fixture();
+    assert_eq!(string_value(&fixture, "mainDaemon"), "threw");
+}
+
+#[test]
+fn an_out_of_range_priority_is_rejected() {
+    let fixture = fixture();
+    assert_eq!(string_value(&fixture, "priorityRange"), "threw");
+}
+
+#[test]
+fn a_constructed_thread_reports_new_default_name_and_id() {
+    let fixture = fixture();
+    assert_eq!(string_value(&fixture, "constructed"), "NEW:true:true");
+}
+
+#[test]
+fn every_public_constructor_records_its_arguments() {
+    let fixture = fixture();
+    assert_eq!(
+        string_value(&fixture, "constructors"),
+        "NEW:NEW:runnable:named:NEW:group-named:group-runnable"
+    );
+}
