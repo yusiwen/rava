@@ -263,9 +263,11 @@ fn thread_start(
     _args: &[Value],
 ) -> Result<Option<Value>, VmError> {
     if shared.is_thread_started(receiver) {
-        return Err(VmError::Native(
+        return Err(VmError::Thrown(rava_vm::exceptions::new_throwable(
+            shared,
+            "java/lang/IllegalThreadStateException",
             "Thread.start called on an already started thread".to_owned(),
-        ));
+        )?));
     }
     // The id was claimed by the constructor; a direct allocation (the `currentThread`
     // path aside) still gets a record rather than a second id.

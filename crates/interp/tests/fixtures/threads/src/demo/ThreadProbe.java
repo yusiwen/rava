@@ -457,4 +457,16 @@ public class ThreadProbe {
         thread.join();
         return seen[0] + ":" + PREFIXED.get();
     }
+
+    public static String startTwice() throws Exception {
+        Thread child = new Thread(() -> { });
+        child.start();
+        child.join();
+        try {
+            child.start();
+            return "no-throw";
+        } catch (IllegalThreadStateException error) {
+            return "threw";
+        }
+    }
 }
