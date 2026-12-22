@@ -294,3 +294,9 @@ fn a_child_value_override_transforms_the_inherited_value() {
         "child-base:late"
     );
 }
+
+#[test]
+fn starting_a_started_thread_throws_illegal_thread_state() {
+    let fixture = fixture();
+    assert_eq!(string_value(&fixture, "startTwice"), "threw");
+}
